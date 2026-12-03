@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { app } from 'electron'
+import { app, BrowserWindow, ipcMain, safeStorage } from 'electron'
 
 import { resolveDesktopHermesHome } from './data-paths'
+import { registerHubConfigSyncIpc } from './hub-config-sync-ipc'
 import { releasePackagedWorkingDirectory } from './packaged-working-directory'
 import { readDesktopLaunchConfig } from './renderer-heap-flags'
 import { restoreUserProxyEnv } from './updater/system-proxy-env'
@@ -92,4 +93,24 @@ if (args) {
   }
 } else {
   await import('./main')
+
+  // Hermes 配置同步 Phase 2（桌面线）：Hub IPC 接线。main.ts 是约 690KB
+  // 的单文件，GitHub MCP 没有 patch 接口，本轮不整文件重写；bundle 的
+  // 真正入口就是本文件（见 scripts/bundle-electron-main.mjs 的 entryPoints），
+  // 所以接线落在这里：只注册 IPC、启动 SSE，同步逻辑全在 hub-config-sync*.ts。
+  // 后续可把下面这段原样搬进 main.ts 的 registerMachineUiPreferences 旁，
+  // 行为不变。未配置 Hub 地址/token 时服务保持停用，不影响启动。
+  const hubConfigSync = registerHubConfigSyncIpc({
+    ipcMain,
+    broadcast: payload => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.webContents.send('hermes:hub-config:changed', payload)
+      }
+    },
+    userDataDir: app.getPath('userData'),
+    safeStorage,
+    onLog: message => console.error(message)
+  })
+
+  void app.whenReady().then(() => hubConfigSync.start())
 }

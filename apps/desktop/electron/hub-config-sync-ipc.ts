@@ -1,0 +1,426 @@
+/**
+ * hub-config-sync-ipc.ts — Hub 配置同步的主进程接线层。
+ *
+ * 与 ui-preferences-ipc.ts 同款结构：本模块只负责把主进程服务接到
+ * Electron（ipcMain 注册 + 向全部窗口广播），同步逻辑全在
+ * hub-config-sync.ts，token 加密全在 hub-config-token-store.ts。
+ * 三个依赖全部注入（IpcMainLike / BroadcastFn / SafeStorageLike），
+ * 所以注册与广播路径不用启动 Electron 也能单测。
+ *
+ * 通道（渲染器唯一入口，见 preload.ts 的 hubConfigSync 与
+ * src/api/hub-config.ts）：
+ *   hermes:hub-config:get-status      — 是否已配置、最后同步时间（绝不含 token）
+ *   hermes:hub-config:get-effective   — 生效配置全量（缓存，未拉取过则现拉）
+ *   hermes:hub-config:sync-now        — 强制全量拉取一次
+ *   hermes:hub-config:put-global      — 写全局键（409 原样抛回渲染器）
+ *   hermes:hub-config:put-override    — 写本端（desktop）覆盖
+ *   hermes:hub-config:delete-override — 删本端覆盖，回到全局
+ *   hermes:hub-config:get-changes     — 增量拉取（since 水印）
+ *   hermes:hub-config:list-secrets    — 密钥清单（provider + 尾号，不含明文）
+ *   hermes:hub-config:put-secret      — 写密钥（只走加密通道）
+ *   hermes:hub-config:get-secret      — 取单个密钥明文（只放内存，绝不落盘）
+ *   hermes:hub-config:set-connection  — 设置 Hub 地址 + owner token（token
+ *                                        只进 safeStorage，不进渲染器）
+ *   hermes:hub-config:clear-connection— 清除 token 并停掉 SSE
+ * 广播：
+ *   hermes:hub-config:changed { changedKeys, versions } — SSE 收到变化或
+ *   本端拉取发现变化时推给全部窗口；渲染器收到后再拉全量/增量并落 gateway。
+ *
+ * 未配置（没填 Hub 地址或 token）时服务保持停用，所有读写抛错；
+ * 已缓存的配置仍可离线读，不阻塞启动。
+ */
+
+import fs from 'node:fs'
+import path from 'node:path'
+
+import {
+  HUB_CONFIG_CHANNEL,
+  HubConfigCache,
+  HubConfigClient,
+  HubConfigError,
+  HubConfigSyncService,
+  emptyHubConfigCache,
+  readHubConfigCache,
+  writeHubConfigCache,
+  type HubConfigCacheIo
+} from './hub-config-sync'
+import { loadHubToken, persistHubToken, type HubTokenStoreIo } from './hub-config-token-store'
+
+export interface HubConfigIpcMainLike {
+  handle: (channel: string, listener: (event: unknown, ...args: never[]) => unknown) => void
+}
+
+export interface HubConfigSafeStorageLike {
+  decryptString: (encrypted: Buffer) => string
+  encryptString: (plaintext: Buffer) => Buffer
+  isEncryptionAvailable: () => boolean
+}
+
+export interface HubConfigChangedPayload {
+  changedKeys: string[]
+  updated_at: Record<string, number>
+  versions: Record<string, number>
+}
+
+export interface HubConfigStatus {
+  baseUrl: string | null
+  channel: string
+  configured: boolean
+  hasToken: boolean
+  lastError: string | null
+  lastHistoryId: number
+  lastSyncAt: number
+  since: number
+}
+
+export interface HubConfigSyncIpcDeps {
+  ipcMain: HubConfigIpcMainLike
+  /** 推给全部窗口（entry.ts 接 BrowserWindow.getAllWindows）。 */
+  broadcast: (payload: HubConfigChangedPayload) => void
+  /** app.getPath('userData')：缓存与 token 文件的落盘目录。 */
+  userDataDir: string
+  safeStorage: HubConfigSafeStorageLike
+  fetchFn?: typeof fetch
+  onLog?: (message: string) => void
+}
+
+export interface HubConfigSyncHandle {
+  /** 启动 SSE 循环（entry.ts 在 app.whenReady 后调一次）。 */
+  start: () => Promise<void>
+  stop: () => void
+}
+
+const HUB_CONFIG_SETTINGS_FILE = 'hub-config.json'
+const HUB_CONFIG_CACHE_FILE = 'hub-config-cache.json'
+const HUB_CONFIG_TOKEN_FILE = 'hub-config-token.json'
+
+function writeFileAtomic(file: string, text: string): void {
+  const tmp = `${file}.tmp`
+
+  fs.writeFileSync(tmp, text, { mode: 0o600 })
+  fs.renameSync(tmp, file)
+
+  try {
+    fs.chmodSync(file, 0o600)
+  } catch {
+    // 某些平台不支持 chmod：0600 已在创建时尽力而为。
+  }
+}
+
+function readSettings(userDataDir: string): { baseUrl: string | null } {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(path.join(userDataDir, HUB_CONFIG_SETTINGS_FILE), 'utf8')) as {
+      baseUrl?: unknown
+    }
+
+    return { baseUrl: typeof parsed.baseUrl === 'string' && parsed.baseUrl ? parsed.baseUrl : null }
+  } catch {
+    return { baseUrl: null }
+  }
+}
+
+function assertRecord(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new HubConfigError(`${label} must be an object`)
+  }
+
+  return value as Record<string, unknown>
+}
+
+function assertHubUrl(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new HubConfigError('Hub base URL is required')
+  }
+
+  let parsed: URL
+
+  try {
+    parsed = new URL(value.trim())
+  } catch {
+    throw new HubConfigError('Hub base URL is not a valid URL')
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new HubConfigError('Hub base URL must start with http:// or https://')
+  }
+
+  return value.trim().replace(/\/+$/, '')
+}
+
+export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigSyncHandle {
+  const { ipcMain, broadcast, userDataDir, safeStorage } = deps
+  const log = deps.onLog || (() => undefined)
+
+  const cacheFile = path.join(userDataDir, HUB_CONFIG_CACHE_FILE)
+  const tokenFile = path.join(userDataDir, HUB_CONFIG_TOKEN_FILE)
+  const settingsFile = path.join(userDataDir, HUB_CONFIG_SETTINGS_FILE)
+
+  const cacheIo: HubConfigCacheIo = {
+    readText: () => {
+      try {
+        return fs.readFileSync(cacheFile, 'utf8')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          return null
+        }
+
+        throw error
+      }
+    },
+    writeText: text => writeFileAtomic(cacheFile, text)
+  }
+
+  const tokenIo: HubTokenStoreIo = {
+    encrypt: plaintext => {
+      if (!safeStorage.isEncryptionAvailable()) {
+        throw new Error(
+          'OS keychain is unavailable, so the Hub owner token cannot be stored encrypted. ' +
+            'Refusing to save it in plaintext.'
+        )
+      }
+
+      return { encoding: 'safeStorage', value: safeStorage.encryptString(Buffer.from(plaintext, 'utf8')).toString('base64') }
+    },
+    decrypt: secret => {
+      if (!secret || typeof secret !== 'object' || typeof (secret as { value?: unknown }).value !== 'string') {
+        return ''
+      }
+
+      try {
+        return safeStorage.decryptString(Buffer.from((secret as { value: string }).value, 'base64'))
+      } catch {
+        return ''
+      }
+    },
+    readStoreText: () => fs.readFileSync(tokenFile, 'utf8'),
+    writeStoreText: text => writeFileAtomic(tokenFile, text),
+    rememberLog: message => log(message)
+  }
+
+  let baseUrl: string | null = readSettings(userDataDir).baseUrl
+  let service: HubConfigSyncService | null = null
+  let client: HubConfigClient | null = null
+  let started = false
+
+  const buildService = (): HubConfigSyncService => {
+    if (!baseUrl) {
+      throw new HubConfigError('Hub is not configured: set the Hub base URL and owner token first')
+    }
+
+    const url = baseUrl
+    const nextClient = new HubConfigClient({
+      baseUrl: url,
+      getToken: () => loadHubToken(url, tokenIo),
+      ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {})
+    })
+
+    client = nextClient
+
+    const nextService = new HubConfigSyncService({
+      client: nextClient,
+      cacheIo,
+      onChange: (changedKeys, cache) =>
+        broadcast({ changedKeys, versions: cache.versions, updated_at: cache.updated_at }),
+      onError: error => log(`[hub-config-sync] ${error instanceof Error ? error.message : String(error)}`)
+    })
+
+    service = nextService
+
+    return nextService
+  }
+
+  const ensureService = (): HubConfigSyncService => service || buildService()
+
+  const getStatus = (): HubConfigStatus => {
+    const cache: HubConfigCache = service ? service.getCache() : readHubConfigCache(cacheIo)
+
+    return {
+      baseUrl,
+      channel: HUB_CONFIG_CHANNEL,
+      configured: Boolean(baseUrl),
+      hasToken: Boolean(baseUrl && loadHubToken(baseUrl, tokenIo)),
+      lastError: service ? service.getLastError() : null,
+      lastHistoryId: cache.lastHistoryId,
+      lastSyncAt: service ? service.getLastSyncAt() : cache.fetchedAt,
+      since: cache.since
+    }
+  }
+
+  const handle = (channel: string, listener: (payload: unknown) => Promise<unknown> | unknown) => {
+    ipcMain.handle(channel, async (_event: unknown, payload: unknown) => listener(payload))
+  }
+
+  handle('hermes:hub-config:get-status', () => getStatus())
+
+  handle('hermes:hub-config:get-effective', async () => {
+    const current = ensureService()
+
+    if (current.getCache().fetchedAt === 0) {
+      return current.pullEffective()
+    }
+
+    return {
+      account: 'owner',
+      channel: HUB_CONFIG_CHANNEL,
+      config: current.getCache().config,
+      versions: current.getCache().versions,
+      updated_at: current.getCache().updated_at
+    }
+  })
+
+  handle('hermes:hub-config:sync-now', () => ensureService().pullEffective())
+
+  handle('hermes:hub-config:put-global', async payload => {
+    const body = assertRecord(payload, 'put-global')
+    const key = body.key
+    const value = body.value as never
+
+    if (typeof key !== 'string') {
+      throw new HubConfigError('put-global requires a string key')
+    }
+
+    return ensureService().putValue(key, value, 'global')
+  })
+
+  handle('hermes:hub-config:put-override', async payload => {
+    const body = assertRecord(payload, 'put-override')
+    const key = body.key
+    const value = body.value as never
+
+    if (typeof key !== 'string') {
+      throw new HubConfigError('put-override requires a string key')
+    }
+
+    return ensureService().putValue(key, value, 'channel')
+  })
+
+  handle('hermes:hub-config:delete-override', async payload => {
+    const body = assertRecord(payload, 'delete-override')
+
+    if (typeof body.key !== 'string') {
+      throw new HubConfigError('delete-override requires a string key')
+    }
+
+    return ensureService().deleteOverride(body.key)
+  })
+
+  handle('hermes:hub-config:get-changes', async payload => {
+    const body = assertRecord(payload, 'get-changes')
+    const since = typeof body.since === 'number' ? body.since : 0
+
+    if (!client) {
+      ensureService()
+    }
+
+    return client!.getChanges(since)
+  })
+
+  handle('hermes:hub-config:list-secrets', async () => {
+    if (!client) {
+      ensureService()
+    }
+
+    return client!.listSecrets()
+  })
+
+  handle('hermes:hub-config:put-secret', async payload => {
+    const body = assertRecord(payload, 'put-secret')
+
+    if (typeof body.provider !== 'string' || typeof body.api_key !== 'string') {
+      throw new HubConfigError('put-secret requires provider and api_key strings')
+    }
+
+    if (!client) {
+      ensureService()
+    }
+
+    return client!.putSecret(body.provider, body.api_key)
+  })
+
+  handle('hermes:hub-config:get-secret', async payload => {
+    const body = assertRecord(payload, 'get-secret')
+
+    if (typeof body.provider !== 'string') {
+      throw new HubConfigError('get-secret requires a provider string')
+    }
+
+    if (!client) {
+      ensureService()
+    }
+
+    // 明文只返回给渲染器内存，调用方（src/api/hub-config.ts）绝不能落盘或记日志。
+    return client!.getSecret(body.provider)
+  })
+
+  handle('hermes:hub-config:set-connection', async payload => {
+    const body = assertRecord(payload, 'set-connection')
+    const nextBaseUrl = assertHubUrl(body.baseUrl)
+
+    if (typeof body.token !== 'string' || !body.token.trim()) {
+      throw new HubConfigError('Hub owner token is required')
+    }
+
+    // 先落盘再建服务：加密失败（keychain 不可用）时抛错，旧 token 不动。
+    persistHubToken(nextBaseUrl, body.token.trim(), tokenIo)
+    writeFileAtomic(settingsFile, JSON.stringify({ baseUrl: nextBaseUrl }))
+
+    const wasRunning = started
+    service?.stop()
+    service = null
+    client = null
+    baseUrl = nextBaseUrl
+
+    const nextService = buildService()
+
+    if (wasRunning) {
+      await nextService.start()
+    }
+
+    return getStatus()
+  })
+
+  handle('hermes:hub-config:clear-connection', async () => {
+    if (baseUrl) {
+      persistHubToken(baseUrl, null, tokenIo)
+    }
+
+    try {
+      fs.unlinkSync(settingsFile)
+    } catch {
+      // 本来就没有配置文件：忽略。
+    }
+
+    service?.stop()
+    service = null
+    client = null
+    baseUrl = null
+    started = false
+
+    // 缓存保留：离线仍可读上次拉到的配置，只是状态显示未配置。
+    return getStatus()
+  })
+
+  return {
+    start: async () => {
+      if (started || !baseUrl) {
+        return
+      }
+
+      started = true
+
+      try {
+        await ensureService().start()
+      } catch (error) {
+        started = false
+        log(`[hub-config-sync] failed to start: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    },
+    stop: () => {
+      started = false
+      service?.stop()
+    }
+  }
+}
+
+/** 空缓存的便捷导出，供接线测试与启动时读取。 */
+export { emptyHubConfigCache }
