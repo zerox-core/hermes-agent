@@ -356,6 +356,29 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // (Electron logs a stack for every rejected invoke). Turn it back into the
   // rejection the renderer expects — see electron/api-expected-404.ts.
   api: request => ipcRenderer.invoke('hermes:api', request).then(unwrapExpectedNotFound),
+  // Hermes 配置同步 Phase 2（桌面线）：Hub 配置的渲染器入口。
+  // 这里的 "Hub" 是 Johnson 的 Hermes Hub 服务器（/api/config），不是 Skills Hub。
+  // 与 hermes:api（gateway）严格分开：Hub 请求走 hermes:hub-config:*，
+  // owner token 只活在主进程，渲染器经此桥永远拿不到它；密钥明文只放内存。
+  hubConfigSync: {
+    getStatus: () => ipcRenderer.invoke('hermes:hub-config:get-status'),
+    getEffective: () => ipcRenderer.invoke('hermes:hub-config:get-effective'),
+    syncNow: () => ipcRenderer.invoke('hermes:hub-config:sync-now'),
+    putGlobal: payload => ipcRenderer.invoke('hermes:hub-config:put-global', payload),
+    putOverride: payload => ipcRenderer.invoke('hermes:hub-config:put-override', payload),
+    deleteOverride: payload => ipcRenderer.invoke('hermes:hub-config:delete-override', payload),
+    getChanges: payload => ipcRenderer.invoke('hermes:hub-config:get-changes', payload),
+    listSecrets: () => ipcRenderer.invoke('hermes:hub-config:list-secrets'),
+    putSecret: payload => ipcRenderer.invoke('hermes:hub-config:put-secret', payload),
+    getSecret: payload => ipcRenderer.invoke('hermes:hub-config:get-secret', payload),
+    setConnection: payload => ipcRenderer.invoke('hermes:hub-config:set-connection', payload),
+    clearConnection: () => ipcRenderer.invoke('hermes:hub-config:clear-connection'),
+    onChanged: listener => {
+      ipcRenderer.on('hermes:hub-config:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:hub-config:changed', listener)
+    }
+  },
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),
