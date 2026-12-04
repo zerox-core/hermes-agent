@@ -95,9 +95,28 @@ token 加密落盘与拒写、IPC 通道与状态不泄 token、映射表完整�
 
 ## 未做 / 后续
 
-- 设置页 UI（填地址/token、同步状态、“仅本端”标记与“恢复全局”按钮）：
-  本轮只做了 API + IPC，界面由 Muse 按已定设计稿接。
-- `src/global.d.ts` 的 `hubConfigSync` 完整类型声明：本轮用局部窄类型承接，
-  后续单独小 PR 补（该文件 85KB，MCP 无 patch 接口）。
+- ~~设置页 UI（填地址/token、同步状态、“仅本端”标记与“恢复全局”按钮）~~
+  已做（§5，`codex/hermes-config-sync-leftovers`）：设置页
+  `advanced/desktop` 子页挂 `HubConfigSyncSettings`
+ （`src/app/settings/hub-config-sync-settings.tsx`），用已有的
+  `setHubConnection` / `getStatus` / `putOverride` / `deleteOverride`；
+  token 仍只在主进程经 safeStorage 落盘，渲染器不保存。
+- ~~409 冲突的界面二选一提示、离线待同步队列、历史回滚~~ 已做（§5，同分支）：
+  409 横幅文案与网页 `ConfigSettings.tsx` 完全一致（“用我的覆盖”再写一次，
+  主进程写前拉增量以服务端版本为 base；“放弃我的修改”重拉全量）；
+  离线队列在主进程（`electron/hub-config-pending-queue.ts`，userData 下
+  `hub-config-pending.json`），409 不进队、只有网络异常进队、按
+  task_id（范围:键）去重，与双端切换的执行写队列分开；
+  历史查看 + 回滚在同一设置页（`GET /api/config/history`，回滚是把旧值
+  再写一次，走正常 409 流程；历史本身不可删）。
+- `src/global.d.ts` 的 `hubConfigSync` 完整类型声明：仍未做。本轮继续用
+  `src/api/hub-config.ts` 里的局部窄类型 `HubConfigBridge` 承接（新增的
+  getHistory / getPendingWrites / replayPendingWrites / clearPendingWrite
+  也只补在窄类型里），`global.d.ts`（85KB）与 `electron/main.ts`（约
+  690KB）都未动——后续单独小 PR 补类型。
 - 接线从 `entry.ts` 搬进 `main.ts`（见上表）：等有 patch 手段或本地开发时做。
-- 409 冲突的界面二选一提示、离线待同步队列、历史回滚：Phase 3。
+- i18n：新设置页文案暂用中文硬编码，未进多语言目录（桌面 i18n 有完整性
+  测试，新增键需全语言补齐，留待后续单独处理）。
+- 部署验证（不在沙盒做，见 zerox-core/zeroxcore-archive 的
+  `docs/hermes-config-sync-leftovers.md`）：桌面 owner token、identity 登记、
+  Hub 部署、飞书桥接验证、Android 真机验证。

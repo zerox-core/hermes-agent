@@ -40,9 +40,12 @@ import type { HermesConfigRecord } from '@/types/hermes'
 
 export interface HubConfigBridge {
   clearConnection: () => Promise<HubConfigStatus>
+  clearPendingWrite: (payload: { taskId: string }) => Promise<{ cleared: string; remaining: number }>
   deleteOverride: (payload: { key: string }) => Promise<{ deleted: boolean; key: string; version: number }>
   getChanges: (payload: { since: number }) => Promise<{ changes: HubChangeItem[]; server_now: number }>
   getEffective: () => Promise<HubEffectiveConfig>
+  getHistory: (payload: { key: string }) => Promise<{ history: HubConfigHistoryEntry[]; key: string }>
+  getPendingWrites: () => Promise<{ writes: HubPendingWrite[] }>
   getSecret: (payload: { provider: string }) => Promise<{ api_key: string; key_hint: string; provider: string; version: number }>
   getStatus: () => Promise<HubConfigStatus>
   listSecrets: () => Promise<{ secrets: HubSecretInfo[] }>
@@ -50,6 +53,7 @@ export interface HubConfigBridge {
   putGlobal: (payload: { key: string; value: HubConfigValue }) => Promise<HubPutResult>
   putOverride: (payload: { key: string; value: HubConfigValue }) => Promise<HubPutResult>
   putSecret: (payload: { api_key: string; provider: string }) => Promise<HubSecretInfo>
+  replayPendingWrites: () => Promise<HubPendingReplayResult>
   setConnection: (payload: { baseUrl: string; token: string }) => Promise<HubConfigStatus>
   syncNow: () => Promise<HubEffectiveConfig>
 }
@@ -62,6 +66,8 @@ export interface HubEffectiveConfig {
   config: Record<string, HubConfigValue>
   versions: Record<string, number>
   updated_at: Record<string, number>
+  /** 每键生效值来源（主进程从缓存的 scopes 补上；缺省 = 未知，按全局展示）。 */
+  scopes?: Record<string, 'global' | 'channel'>
 }
 
 export interface HubChangeItem {
@@ -86,6 +92,44 @@ export interface HubPutResult {
   value: HubConfigValue
   version: number
   channel?: string
+  /** 主进程网络异常时写进了离线队列、尚未真正写上 Hub（version 是本地缓存版本）。 */
+  queued?: boolean
+  taskId?: string
+}
+
+export interface HubConfigHistoryEntry {
+  id: number
+  scope: string
+  channel: string
+  key: string
+  /** Hub 存的是 JSON 字符串；密钥变更只记 {"changed": true, "key_hint": "…末4位"}。 */
+  old_value: string
+  new_value: string
+  version: number
+  updated_by: string
+  updated_at: number
+}
+
+export interface HubPendingWrite {
+  taskId: string
+  key: string
+  value: HubConfigValue
+  scope: 'channel' | 'global'
+  baseVersion: number | null
+  retryCount: number
+  status: 'pending' | 'conflict' | 'failed'
+  lastError: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface HubPendingReplayResult {
+  replayed: number
+  conflicted: number
+  failed: number
+  remaining: number
+  stoppedOnNetwork: boolean
+  pending: HubPendingWrite[]
 }
 
 export interface HubConfigChangedPayload {
@@ -103,6 +147,8 @@ export interface HubConfigStatus {
   lastHistoryId: number
   lastSyncAt: number
   since: number
+  /** 离线队列里待发送的配置写条数。 */
+  pendingCount: number
 }
 
 type WindowWithHubBridge = typeof window & {
@@ -352,6 +398,76 @@ export function putHubConfigValue(
 
 export function deleteHubConfigOverride(key: string): Promise<{ deleted: boolean; key: string; version: number }> {
   return requireHubBridge().deleteOverride({ key })
+}
+
+/** 取某键的修改历史（Hub config_history，最新在前；只追加、无删除）。 */
+export function getHubConfigHistory(key: string): Promise<{ history: HubConfigHistoryEntry[]; key: string }> {
+  return requireHubBridge().getHistory({ key })
+}
+
+/** 解析一条历史里的 JSON 字符串值（Hub 存的 old_value / new_value）。 */
+export function parseHubHistoryValue(raw: string): HubConfigValue {
+  return JSON.parse(raw) as HubConfigValue
+}
+
+/**
+ * 回滚到某条历史的旧值：把 old_value 再写一次，走正常 put 流程
+ * （主进程写前先拉增量对齐 base_version；期间有人改过即 409，界面二选一）。
+ * old_value 为 null = 该键此前不存在，无旧值可回滚；secret.* 历史只有
+ * {"changed": true} 占位，没有可恢复的值，同样拒绝。
+ */
+export function rollbackHubConfigToHistory(entry: HubConfigHistoryEntry): Promise<HubPutResult> {
+  if (entry.key.startsWith('secret.')) {
+    return Promise.reject(new Error('secret history has no value to roll back to'))
+  }
+
+  const value = parseHubHistoryValue(entry.old_value)
+
+  if (value === null) {
+    return Promise.reject(new Error('no previous value to roll back to (this was the first write)'))
+  }
+
+  return putHubConfigValue(entry.key, value, entry.scope === 'channel' ? 'channel' : 'global')
+}
+
+/** 离线队列内容（主进程文件，渲染器只读）。 */
+export function getHubPendingWrites(): Promise<{ writes: HubPendingWrite[] }> {
+  return requireHubBridge().getPendingWrites()
+}
+
+/** 手动重放离线队列（立即同步时也会尽力重放一次）。 */
+export function replayHubPendingWrites(): Promise<HubPendingReplayResult> {
+  return requireHubBridge().replayPendingWrites()
+}
+
+/** 从离线队列里删一条（冲突已二选一收口后手动清除用）。 */
+export function clearHubPendingWrite(taskId: string): Promise<{ cleared: string; remaining: number }> {
+  return requireHubBridge().clearPendingWrite({ taskId })
+}
+
+/** 写失败是不是 409 冲突（主进程把 HubConfigConflictError 的 message 原样抛回）。 */
+export function isHubConfigConflictError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error)
+
+  return /409|version conflict|conflict on/i.test(message)
+}
+
+/**
+ * 409 二选一之“用我的覆盖”：再写一次。主进程 putValue 写前先拉增量，
+ * 以服务端当前版本为 base 重写——与网页 config-store.ts 的
+ * resolveConflictUseMine(key, value, scope) 同款语义（base = serverVersion）。
+ */
+export function resolveHubConfigConflictUseMine(
+  key: string,
+  value: HubConfigValue,
+  scope: 'channel' | 'global' = 'global'
+): Promise<HubPutResult> {
+  return putHubConfigValue(key, value, scope)
+}
+
+/** 409 二选一之“放弃我的修改”：重新拉全量，以服务端值为准。 */
+export function discardHubConfigConflict(): Promise<HubEffectiveConfig> {
+  return getHubEffectiveConfig()
 }
 
 export function listHubSecrets(): Promise<{ secrets: HubSecretInfo[] }> {

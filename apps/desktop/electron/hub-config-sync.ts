@@ -43,6 +43,9 @@ export interface HubEffectiveConfig {
   config: Record<string, HubConfigValue>
   versions: Record<string, number>
   updated_at: Record<string, number>
+  /** 每键生效值来源（'global' | 'channel'）；Hub 全量接口本身不带，
+   *  由 IPC 层从缓存的 scopes 补上，未知时缺省（界面按全局展示）。 */
+  scopes?: Record<string, string>
 }
 
 export interface HubChangeItem {

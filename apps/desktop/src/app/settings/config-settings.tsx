@@ -55,6 +55,7 @@ import {
   setConfigField,
   voiceFieldVisible
 } from './helpers'
+import { HubConfigSyncSettings } from './hub-config-sync-settings'
 import { MemoryConnect } from './memory/connect'
 import { MemoryLayersSlot } from './memory/memory-layers'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
@@ -506,6 +507,9 @@ function ConfigSettingsInner({
           />
           <QuickEntrySettings />
           <OnboardingSettings />
+          {/* Hub 配置同步（Phase 2 API + §5 设置页 UI）：连接、状态、
+              仅本端/恢复全局、409 二选一、历史回滚、离线队列。 */}
+          <HubConfigSyncSettings />
         </>
       )}
       {/* Device-local attach/preview byte cap (main-process IPC guard). Chat is
