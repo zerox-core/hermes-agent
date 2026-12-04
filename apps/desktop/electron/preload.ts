@@ -379,6 +379,28 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:hub-config:changed', listener)
     }
   },
+  // Hermes 云/本地双端切换 §2（桌面线）：租约状态机的渲染器入口。
+  // 与 hubConfigSync 同款：Hub 请求走 hermes:dual-end:*，owner token
+  // 与 lease_id 只活在主进程，渲染器经此桥永远拿不到 token。
+  dualEnd: {
+    getStatus: () => ipcRenderer.invoke('hermes:dual-end:get-status'),
+    switchToCloud: () => ipcRenderer.invoke('hermes:dual-end:switch-to-cloud'),
+    switchToLocal: () => ipcRenderer.invoke('hermes:dual-end:switch-to-local'),
+    requestHandover: () => ipcRenderer.invoke('hermes:dual-end:request-handover'),
+    acceptHandover: payload => ipcRenderer.invoke('hermes:dual-end:accept-handover', payload),
+    dismissHandoverRequest: () => ipcRenderer.invoke('hermes:dual-end:dismiss-handover-request'),
+    sendChat: payload => ipcRenderer.invoke('hermes:dual-end:send-chat', payload),
+    getQueue: () => ipcRenderer.invoke('hermes:dual-end:get-queue'),
+    enqueue: payload => ipcRenderer.invoke('hermes:dual-end:enqueue', payload),
+    replayQueue: () => ipcRenderer.invoke('hermes:dual-end:replay-queue'),
+    clearQueue: () => ipcRenderer.invoke('hermes:dual-end:clear-queue'),
+    setDeviceName: payload => ipcRenderer.invoke('hermes:dual-end:set-device-name', payload),
+    onChanged: listener => {
+      ipcRenderer.on('hermes:dual-end:changed', listener)
+
+      return () => ipcRenderer.removeListener('hermes:dual-end:changed', listener)
+    }
+  },
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),
