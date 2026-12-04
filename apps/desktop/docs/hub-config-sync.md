@@ -63,7 +63,9 @@ gateway 连接配置与各类授权、会话内容与记忆正文、当次会话
 - 读：Hub 生效值优先，某键查不到再回退 gateway 旧读
   （`readHubConfigValueDual`）。
 - 冲突：写前先增量拉取对齐对应行（全局行/覆盖行）的版本号；真并发时 Hub
-  返回 409，桌面不静默覆盖，由界面提示二选一。
+  返回 409，桌面不静默覆盖，由界面提示二选一。§4 的助手侧栏实现了该二选一
+  （`docs/assistant-sidebar.md`，`parseHubConfigConflict` + IPC 的
+  `HUB_CONFIG_CONFLICT:` 序列化）；离线队列与历史回滚见“未做 / 后续”。
 
 ## 模块
 

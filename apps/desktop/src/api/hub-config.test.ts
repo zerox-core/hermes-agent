@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  HUB_CONFIG_CONFLICT_PREFIX,
   HUB_NOT_SYNCED,
   HUB_TO_GATEWAY_MAPPING,
   applyHubEffectiveToGateway,
@@ -40,6 +41,10 @@ vi.mock('./skills', () => ({
 }))
 
 import { getHermesConfigRecord, saveHermesConfig } from './config'
+// §4 409：parseHubConfigConflict 的字母序位置与主干新增的 parseHubHistoryValue
+// 是同一锚点（onHubConfigChanged 之后），放进主 import 会合并不上；单独成句
+// 放在 './config' 与 './models' 之间，与同组 import 仍按路径升序。
+import { parseHubConfigConflict } from './hub-config'
 import { getGlobalModelInfo, setGlobalModel } from './models'
 import { getSkills, setSkillEnabled } from './skills'
 
@@ -137,6 +142,15 @@ describe('HUB_TO_GATEWAY_MAPPING', () => {
     expect(isHubKeyOverridable('skills.enabled')).toBe(true)
   })
 
+  it('maps persona keys to their gateway record keys (hub key != gateway key)', () => {
+    // 映射表 target 是说明文字，不能当键用；gatewayKey 才是机器可读的键名。
+    expect(hubMappingForKey('persona.name')?.gatewayKey).toBe('display.personality')
+    expect(hubMappingForKey('persona.prompt')?.gatewayKey).toBe('agent.personalities')
+    // 其余 gateway-config 键的网关键与 hub 键相同，不填 gatewayKey。
+    expect(hubMappingForKey('system_prompt')?.gatewayKey).toBeUndefined()
+    expect(hubMappingForKey('runtime.default_mode')?.gatewayKey).toBeUndefined()
+  })
+
   it('resolves tool and secret key patterns, and rejects unknown keys', () => {
     expect(hubMappingForKey('tools.web_search.enabled')?.kind).toBe('gateway-config')
     expect(hubMappingForKey('secret.openai.api_key')?.kind).toBe('secret-channel')
@@ -150,6 +164,48 @@ describe('HUB_TO_GATEWAY_MAPPING', () => {
     expect(HUB_NOT_SYNCED.join('\n')).toContain('hermes.desktop.*')
   })
 })
+
+// §4 409：以下 describe 原在文件尾（与主干新增的三个 describe 同一锚点），
+// 移到此处（HUB_TO_GATEWAY_MAPPING describe 之后）以便合并。
+describe('parseHubConfigConflict', () => {
+  const detail = {
+    error: 'conflict',
+    key: 'persona.name',
+    server_value: 'Hub 上的名字',
+    server_version: 7,
+    updated_at: 1799,
+    updated_by: 'web:zhuxice'
+  }
+
+  it('parses the IPC-serialized form (prefix + detail JSON in the message)', () => {
+    expect(parseHubConfigConflict(new Error(`${HUB_CONFIG_CONFLICT_PREFIX}${JSON.stringify(detail)}`))).toEqual({
+      key: 'persona.name',
+      serverValue: 'Hub 上的名字',
+      serverVersion: 7,
+      updatedAt: 1799,
+      updatedBy: 'web:zhuxice'
+    })
+  })
+
+  it('parses a directly thrown conflict with a detail field', () => {
+    const error = new Error('Hub config conflict on persona.name: server is at version 7') as Error & {
+      detail: unknown
+    }
+
+    error.detail = detail
+
+    expect(parseHubConfigConflict(error)?.serverVersion).toBe(7)
+  })
+
+  it('returns null for non-conflict errors and malformed payloads', () => {
+    expect(parseHubConfigConflict(new Error('Hub down'))).toBeNull()
+    expect(parseHubConfigConflict(new Error(`${HUB_CONFIG_CONFLICT_PREFIX}not-json`))).toBeNull()
+    expect(parseHubConfigConflict(new Error(`${HUB_CONFIG_CONFLICT_PREFIX}${JSON.stringify({ key: 'x' })}`))).toBeNull()
+    expect(parseHubConfigConflict(null)).toBeNull()
+    expect(parseHubConfigConflict('conflict')).toBeNull()
+  })
+})
+
 
 describe('putHubConfigValue', () => {
   it('rejects unknown keys and per-channel memory overrides without touching the bridge', async () => {
@@ -216,6 +272,18 @@ describe('dual write', () => {
     expect(mockedSetSkill).toHaveBeenCalledWith('b', true)
     expect(result.gateway.applied).toBe(true)
   })
+
+  it('writeHubConfigValueDual writes persona.name under its gateway key', async () => {
+    installBridge()
+
+    mockedSaveConfig.mockResolvedValue({ ok: true })
+
+    const result = await writeHubConfigValueDual('persona.name', '新名字', 'global')
+
+    // 网关记录里没有 persona.name 这个键；写 display.personality 才有人读。
+    expect(mockedSaveConfig).toHaveBeenCalledWith({ 'display.personality': '新名字' })
+    expect(result.gateway.applied).toBe(true)
+  })
 })
 
 describe('dual read', () => {
@@ -244,6 +312,27 @@ describe('dual read', () => {
     const read = await readHubConfigValueDual('model.name')
 
     expect(read).toEqual({ source: 'gateway', value: 'legacy-model' })
+  })
+
+  it('falls back to display.personality for persona.name (not the hub key)', async () => {
+    installBridge({
+      getEffective: vi.fn().mockResolvedValue({
+        account: 'owner',
+        channel: 'desktop',
+        config: {},
+        versions: {},
+        updated_at: {}
+      })
+    })
+
+    mockedGetConfigRecord.mockResolvedValue({
+      'display.personality': '网关上的人设名',
+      'persona.name': '这个键不该被读'
+    } as never)
+
+    const read = await readHubConfigValueDual('persona.name')
+
+    expect(read).toEqual({ source: 'gateway', value: '网关上的人设名' })
   })
 })
 
@@ -278,6 +367,33 @@ describe('applyHubEffectiveToGateway', () => {
     expect(result.appliedKeys).toContain('model.name')
     expect(result.appliedKeys).toContain('skills.enabled')
     expect(result.appliedKeys).toContain('generation.temperature')
+    expect(result.errors).toEqual({})
+  })
+
+  it('writes persona keys to the gateway record under their gateway keys', async () => {
+    const effective: HubEffectiveConfig = {
+      account: 'owner',
+      channel: 'desktop',
+      config: {
+        'persona.name': '新名字',
+        'persona.prompt': '耐心细致。',
+        'generation.temperature': 0.7
+      },
+      versions: {},
+      updated_at: {}
+    }
+
+    mockedSaveConfig.mockResolvedValue({ ok: true })
+
+    const result = await applyHubEffectiveToGateway(effective)
+
+    expect(mockedSaveConfig).toHaveBeenCalledWith({
+      'display.personality': '新名字',
+      'agent.personalities': '耐心细致。',
+      'generation.temperature': 0.7
+    })
+    expect(result.appliedKeys).toContain('persona.name')
+    expect(result.appliedKeys).toContain('persona.prompt')
     expect(result.errors).toEqual({})
   })
 })

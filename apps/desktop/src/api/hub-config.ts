@@ -138,6 +138,103 @@ export interface HubConfigChangedPayload {
   versions: Record<string, number>
 }
 
+// ---------------------------------------------------------------------------
+// 409 冲突：主进程 → 渲染器的序列化形式
+//
+// Electron 的 `ipcRenderer.invoke` 只把 handler 抛出的 Error 的 message
+// （及 name/stack）带回渲染器，`HubConfigConflictError.detail` 这类自定
+// 义属性会丢。所以主进程的 IPC 层（`electron/hub-config-sync-ipc.ts`）
+// 在 409 时改抛 message 为
+//   `HUB_CONFIG_CONFLICT:` + JSON.stringify(detail)
+// 的普通 Error，`detail` 是 Hub 的 409 响应体（见
+// `electron/hub-config-sync.ts` 的 `HubConflictDetail`），渲染器用
+// `parseHubConfigConflict` 还原。`HUB_CONFIG_CONFLICT_PREFIX` 的字面量
+// 两边各一份（渲染器不 import 主进程模块），主进程侧在
+// `electron/hub-config-sync.ts` 里有同名导出，两侧单测共同锁定该字面量。
+// ---------------------------------------------------------------------------
+
+export const HUB_CONFIG_CONFLICT_PREFIX = 'HUB_CONFIG_CONFLICT:'
+
+/** 一次 409 冲突里界面二选一需要的信息（服务端值、版本、更新人）。 */
+export interface HubConfigConflict {
+  key: string
+  serverValue: HubConfigValue
+  serverVersion: number
+  updatedAt: number
+  updatedBy: string
+}
+
+function asHubConflictDetail(value: unknown): HubConfigConflict | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return null
+  }
+
+  const detail = value as Record<string, unknown>
+
+  if (typeof detail.key !== 'string' || typeof detail.server_version !== 'number') {
+    return null
+  }
+
+  const serverValue = detail.server_value as HubConfigValue
+
+  if (
+    serverValue !== null &&
+    typeof serverValue !== 'boolean' &&
+    typeof serverValue !== 'number' &&
+    typeof serverValue !== 'string' &&
+    !Array.isArray(serverValue)
+  ) {
+    return null
+  }
+
+  return {
+    key: detail.key,
+    serverValue,
+    serverVersion: detail.server_version,
+    updatedAt: typeof detail.updated_at === 'number' ? detail.updated_at : 0,
+    updatedBy: typeof detail.updated_by === 'string' ? detail.updated_by : ''
+  }
+}
+
+/**
+ * 从一次写失败里还原 409 冲突。接受三种形态（按主进程版本与调用路径不同）：
+ * 1. 带 `detail` 的错误对象（主进程内直接抛出的 `HubConfigConflictError`）；
+ * 2. message 为 `HUB_CONFIG_CONFLICT:` + detail JSON 的 Error（IPC 序列化后的形态）；
+ * 3. `{ code: 'HUB_CONFIG_CONFLICT', detail }`（某些 Electron 版本会保留附加属性）。
+ * 不是冲突时返回 `null`，调用方按原错误处理。
+ */
+export function parseHubConfigConflict(error: unknown): HubConfigConflict | null {
+  if (!error || typeof error !== 'object') {
+    return null
+  }
+
+  const record = error as Record<string, unknown>
+
+  const direct = asHubConflictDetail(record.detail)
+
+  if (direct) {
+    return direct
+  }
+
+  if (record.code === 'HUB_CONFIG_CONFLICT') {
+    const coded = asHubConflictDetail(record.detail)
+
+    if (coded) {
+      return coded
+    }
+  }
+
+  if (typeof record.message === 'string' && record.message.startsWith(HUB_CONFIG_CONFLICT_PREFIX)) {
+    try {
+      return asHubConflictDetail(JSON.parse(record.message.slice(HUB_CONFIG_CONFLICT_PREFIX.length)))
+    } catch {
+      return null
+    }
+  }
+
+  return null
+}
+
 export interface HubConfigStatus {
   baseUrl: string | null
   channel: string
@@ -199,6 +296,15 @@ export interface HubGatewayMapping {
   /** 是否允许 desktop 渠道覆盖（只影响本端生效值）。 */
   overridable: boolean
   notes: string
+  /**
+   * gateway 配置记录里的实际键名；缺省等于 hubKey。
+   * 只有 hub 键与 gateway 键不同的项才填（目前仅人设两项：
+   * `persona.name` → `display.personality`、`persona.prompt` →
+   * `agent.personalities`）。`target` 是给人看的说明文字，不能当键用；
+   * 双读/双写/落盘三处都必须用这个字段换算，否则会在网关记录里
+   * 写下谁也不读的 `persona.*` 键、也读不到已有的网关值。
+   */
+  gatewayKey?: string
 }
 
 export const HUB_TO_GATEWAY_MAPPING: readonly HubGatewayMapping[] = [
@@ -283,6 +389,7 @@ export const HUB_TO_GATEWAY_MAPPING: readonly HubGatewayMapping[] = [
     hubKey: 'persona.name',
     kind: 'gateway-config',
     target: 'PUT /api/config (gateway) 记录 display.personality',
+    gatewayKey: 'display.personality',
     overridable: false,
     notes: '人设是身份，应四端一致；分端语气如需覆盖应另走覆盖并标明（本轮不做）。'
   },
@@ -290,6 +397,7 @@ export const HUB_TO_GATEWAY_MAPPING: readonly HubGatewayMapping[] = [
     hubKey: 'persona.prompt',
     kind: 'gateway-config',
     target: 'PUT /api/config (gateway) 记录 agent.personalities',
+    gatewayKey: 'agent.personalities',
     overridable: false,
     notes: '人设原则上不覆盖。'
   },
@@ -584,7 +692,7 @@ export async function writeHubConfigValueDual(
       }
       case 'gateway-config': {
         const saveFn = deps.saveGatewayConfig || (async (record: HermesConfigRecord) => saveHermesConfig(record))
-        const record: HermesConfigRecord = { [key]: value }
+        const record: HermesConfigRecord = { [mapping.gatewayKey ?? key]: value }
 
         await saveFn(record)
         gateway.applied = true
@@ -689,7 +797,7 @@ export async function readHubConfigValueDual(
         const getRecord = deps.getGatewayConfigRecord || (async () => getHermesConfigRecord())
         const record = await getRecord()
 
-        return { source: 'gateway', value: (record[key] as HubConfigValue | undefined) ?? undefined }
+        return { source: 'gateway', value: (record[mapping.gatewayKey ?? key] as HubConfigValue | undefined) ?? undefined }
       }
       default:
         return { source: 'gateway', value: undefined }
@@ -762,7 +870,11 @@ export async function applyHubEffectiveToGateway(
     try {
       const saveFn = deps.saveGatewayConfig || (async (record: HermesConfigRecord) => saveHermesConfig(record))
 
-      await saveFn(Object.fromEntries(recordEntries))
+      // 写网关记录用 gatewayKey（人设两项的 hub 键与网关键不同），
+      // appliedKeys/errors 仍按 hub 键记。
+      await saveFn(
+        Object.fromEntries(recordEntries.map(([key, value]) => [hubMappingForKey(key)?.gatewayKey ?? key, value]))
+      )
       appliedKeys.push(...recordEntries.map(([key]) => key))
     } catch (error) {
       for (const [key] of recordEntries) {

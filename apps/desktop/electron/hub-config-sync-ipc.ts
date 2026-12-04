@@ -32,6 +32,13 @@
  *
  * 未配置（没填 Hub 地址或 token）时服务保持停用，所有读写抛错；
  * 已缓存的配置仍可离线读，不阻塞启动。
+ *
+ * 409 说明：写操作遇 Hub 409 时，本层经 `handle` 包装把
+ * `HubConfigConflictError.detail` 序列化进 Error 的 message
+ * （`HUB_CONFIG_CONFLICT:` + detail JSON），渲染器 `parseHubConfigConflict`
+ * 还原后界面二选一；网络异常则进离线队列并返回 queued（见 `putWithQueue`），
+ * 409 绝不进队。原先各 put 处理器里的逐个 try/catch 改由 `handle` 统一包一层，
+ * 与离线队列共存（队列只在 `putWithQueue` 内判断网络异常，409 原样上抛）。
  */
 
 import fs from 'node:fs'
@@ -41,9 +48,11 @@ import {
   HUB_CONFIG_CHANNEL,
   HubConfigCache,
   HubConfigClient,
+  HubConfigConflictError,
   HubConfigError,
   HubConfigSyncService,
   emptyHubConfigCache,
+  formatHubConfigConflictMessage,
   readHubConfigCache,
   writeHubConfigCache,
   type HubConfigCacheIo
@@ -163,6 +172,20 @@ function assertHubUrl(value: unknown): string {
   }
 
   return value.trim().replace(/\/+$/, '')
+}
+
+/**
+ * 409 冲突的 IPC 序列化：`HubConfigConflictError.detail` 过不了 Electron
+ * 的 invoke 序列化（只剩 message），所以改抛 message 里带 detail JSON
+ * 的普通 Error；渲染器 `parseHubConfigConflict` 按前缀还原。非冲突错误
+ * 原样重抛。
+ */
+function rethrowConflictAsIpcError(error: unknown): never {
+  if (error instanceof HubConfigConflictError) {
+    throw new Error(formatHubConfigConflictMessage(error.detail))
+  }
+
+  throw error
 }
 
 export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigSyncHandle {
@@ -345,8 +368,18 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
     }
   }
 
+  // 409 转换集中在这里：任一处理器的 HubConfigConflictError 都经
+  // rethrowConflictAsIpcError 序列化后才过 IPC（Electron 只带回 message）。
+  // 非冲突错误原样重抛，各处理器本身不动——尤其 put-global / put-override
+  // 仍走主干的 putWithQueue（网络异常进离线队列，409 原样上抛再到这里转换）。
   const handle = (channel: string, listener: (payload: unknown) => Promise<unknown> | unknown) => {
-    ipcMain.handle(channel, async (_event: unknown, payload: unknown) => listener(payload))
+    ipcMain.handle(channel, async (_event: unknown, payload: unknown) => {
+      try {
+        return await listener(payload)
+      } catch (error) {
+        rethrowConflictAsIpcError(error)
+      }
+    })
   }
 
   handle('hermes:hub-config:get-status', () => getStatus())

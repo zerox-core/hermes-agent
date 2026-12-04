@@ -191,6 +191,46 @@ describe('registerHubConfigSyncIpc', () => {
     expect(headers.Authorization).toBe('Bearer tok-desktop-secret')
   })
 
+  it('put-global surfaces a 409 conflict with the server value, version and updater', async () => {
+    const { call } = setup((url, init) => {
+      if (url.includes('/changes')) {
+        return jsonResponse(200, { changes: [], server_now: 1800 })
+      }
+
+      if (url.includes('/global') && init?.method === 'PUT') {
+        return jsonResponse(409, {
+          detail: {
+            error: 'conflict',
+            key: 'persona.name',
+            server_value: 'Hub 上的名字',
+            server_version: 7,
+            updated_at: 1799,
+            updated_by: 'web:zhuxice'
+          }
+        })
+      }
+
+      return jsonResponse(200, EFFECTIVE)
+    })
+
+    await call('hermes:hub-config:set-connection', { baseUrl: 'https://hub.example.com', token: 'tok-desktop-secret' })
+
+    const error = (await call('hermes:hub-config:put-global', { key: 'persona.name', value: '我的名字' }).catch(
+      caught => caught
+    )) as Error
+
+    expect(error).toBeInstanceOf(Error)
+    // Electron 的 invoke 只把 message 带回渲染器：detail 必须在 message 里。
+    expect(error.message.startsWith('HUB_CONFIG_CONFLICT:')).toBe(true)
+
+    const detail = JSON.parse(error.message.slice('HUB_CONFIG_CONFLICT:'.length)) as Record<string, unknown>
+
+    expect(detail.key).toBe('persona.name')
+    expect(detail.server_value).toBe('Hub 上的名字')
+    expect(detail.server_version).toBe(7)
+    expect(detail.updated_by).toBe('web:zhuxice')
+  })
+
   it('clear-connection removes the token and reports unconfigured', async () => {
     const { call, dir } = setup()
 
