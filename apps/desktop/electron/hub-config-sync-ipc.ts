@@ -12,8 +12,11 @@
  *   hermes:hub-config:get-status      — 是否已配置、最后同步时间（绝不含 token）
  *   hermes:hub-config:get-effective   — 生效配置全量（缓存，未拉取过则现拉）
  *   hermes:hub-config:sync-now        — 强制全量拉取一次
- *   hermes:hub-config:put-global      — 写全局键（409 原样抛回渲染器）
- *   hermes:hub-config:put-override    — 写本端（desktop）覆盖
+ *   hermes:hub-config:put-global      — 写全局键（409 以 `HUB_CONFIG_CONFLICT: <detail JSON>`
+ *                                        形式抛回渲染器，渲染器 `parseHubConfigConflict` 还原后
+ *                                        界面二选一；Electron 只带回 Error 的 message，detail
+ *                                        不能直接挂在错误对象上传）
+ *   hermes:hub-config:put-override    — 写本端（desktop）覆盖（409 同上）
  *   hermes:hub-config:delete-override — 删本端覆盖，回到全局
  *   hermes:hub-config:get-changes     — 增量拉取（since 水印）
  *   hermes:hub-config:list-secrets    — 密钥清单（provider + 尾号，不含明文）
@@ -37,9 +40,11 @@ import {
   HUB_CONFIG_CHANNEL,
   HubConfigCache,
   HubConfigClient,
+  HubConfigConflictError,
   HubConfigError,
   HubConfigSyncService,
   emptyHubConfigCache,
+  formatHubConfigConflictMessage,
   readHubConfigCache,
   writeHubConfigCache,
   type HubConfigCacheIo
@@ -145,6 +150,20 @@ function assertHubUrl(value: unknown): string {
   }
 
   return value.trim().replace(/\/+$/, '')
+}
+
+/**
+ * 409 冲突的 IPC 序列化：`HubConfigConflictError.detail` 过不了 Electron
+ * 的 invoke 序列化（只剩 message），所以改抛 message 里带 detail JSON
+ * 的普通 Error；渲染器 `parseHubConfigConflict` 按前缀还原。非冲突错误
+ * 原样重抛。
+ */
+function rethrowConflictAsIpcError(error: unknown): never {
+  if (error instanceof HubConfigConflictError) {
+    throw new Error(formatHubConfigConflictMessage(error.detail))
+  }
+
+  throw error
 }
 
 export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigSyncHandle {
@@ -279,7 +298,11 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
       throw new HubConfigError('put-global requires a string key')
     }
 
-    return ensureService().putValue(key, value, 'global')
+    try {
+      return await ensureService().putValue(key, value, 'global')
+    } catch (error) {
+      rethrowConflictAsIpcError(error)
+    }
   })
 
   handle('hermes:hub-config:put-override', async payload => {
@@ -291,7 +314,11 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
       throw new HubConfigError('put-override requires a string key')
     }
 
-    return ensureService().putValue(key, value, 'channel')
+    try {
+      return await ensureService().putValue(key, value, 'channel')
+    } catch (error) {
+      rethrowConflictAsIpcError(error)
+    }
   })
 
   handle('hermes:hub-config:delete-override', async payload => {

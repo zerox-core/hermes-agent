@@ -150,6 +150,20 @@ export class HubConfigConflictError extends HubConfigError {
   }
 }
 
+/**
+ * IPC 序列化用的 409 前缀。Electron 的 `ipcRenderer.invoke` 只把 handler
+ * 抛出的 Error 的 message 带回渲染器，`HubConfigConflictError.detail`
+ * 会丢，所以 IPC 层（`hub-config-sync-ipc.ts`）在 409 时改抛 message 为
+ * `HUB_CONFIG_CONFLICT:` + detail JSON 的普通 Error；渲染器
+ * `src/api/hub-config.ts` 的 `parseHubConfigConflict` 还原。字面量两侧
+ * 各一份（渲染器不 import 主进程模块），两侧单测共同锁定。
+ */
+export const HUB_CONFIG_CONFLICT_PREFIX = 'HUB_CONFIG_CONFLICT:'
+
+export function formatHubConfigConflictMessage(detail: HubConflictDetail): string {
+  return `${HUB_CONFIG_CONFLICT_PREFIX}${JSON.stringify(detail)}`
+}
+
 // ---------------------------------------------------------------------------
 // 客户端字段级校验（与 Hub hub/config_sync.py 的 validate_config_value
 // 保持一致；这只是调用前拦截，Hub 仍是最终校验方，非法值以 Hub 的 400 为准）

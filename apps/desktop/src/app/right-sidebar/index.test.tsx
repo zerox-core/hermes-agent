@@ -9,6 +9,7 @@ import { $sessionTiles } from '@/store/session-states'
 import { resetProjectTreeState } from './files/use-project-tree'
 
 import { RightSidebarPane } from './index'
+import { setRightSidebarMode } from './store'
 
 const readDir = vi.fn<(path: string) => Promise<HermesReadDirResult>>()
 const repoStatus = vi.fn<(cwd: string) => Promise<null>>()
@@ -24,6 +25,9 @@ function installBridge() {
 
 describe('RightSidebarPane', () => {
   beforeEach(() => {
+    window.localStorage.clear()
+    // 下面是文件树（工作台）的测试：先切到工作台；模式切换本身另有单测。
+    setRightSidebarMode('workbench')
     $connection.set(null)
     $selectedStoredSessionId.set(null)
     $workspaceCwdOwner.set(null)
@@ -42,6 +46,7 @@ describe('RightSidebarPane', () => {
     $workspaceCwdOwner.set(null)
     setCurrentCwd('')
     resetProjectTreeState()
+    setRightSidebarMode('assistant')
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
@@ -150,5 +155,30 @@ describe('RightSidebarPane', () => {
     expect(glyph).not.toBeNull()
     expect(glyph?.classList.contains('codicon-three-bars')).toBe(true)
     expect(collapse.querySelector('svg')).toBeNull()
+  })
+
+  // §4: 助手 / 工作台模式切换（默认助手，工作台是原来的文件树）。
+  it('switches between the assistant sidebar and the workbench file tree', async () => {
+    setCurrentCwd('/repo')
+
+    render(<RightSidebarPane onActivateFile={vi.fn()} onActivateFolder={vi.fn()} />)
+
+    const assistantButton = screen.getByRole('button', { name: '助手' })
+    const workbenchButton = screen.getByRole('button', { name: '工作台' })
+
+    expect(assistantButton.getAttribute('aria-pressed')).toBe('false')
+    expect(workbenchButton.getAttribute('aria-pressed')).toBe('true')
+    expect(await screen.findByRole('button', { name: 'Refresh tree' })).toBeTruthy()
+
+    fireEvent.click(assistantButton)
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Refresh tree' })).toBeNull())
+    // 没有 Hub 桥时人设读不到：助手栏如实报错，不崩溃、不假装有数据。
+    expect(await screen.findByText(/人设读取失败/)).toBeTruthy()
+    expect(screen.getByRole('button', { name: '助手' }).getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.click(screen.getByRole('button', { name: '工作台' }))
+
+    expect(await screen.findByRole('button', { name: 'Refresh tree' })).toBeTruthy()
   })
 })

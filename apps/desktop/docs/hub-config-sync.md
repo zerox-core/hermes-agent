@@ -100,4 +100,5 @@ token 加密落盘与拒写、IPC 通道与状态不泄 token、映射表完整�
 - `src/global.d.ts` 的 `hubConfigSync` 完整类型声明：本轮用局部窄类型承接，
   后续单独小 PR 补（该文件 85KB，MCP 无 patch 接口）。
 - 接线从 `entry.ts` 搬进 `main.ts`（见上表）：等有 patch 手段或本地开发时做。
-- 409 冲突的界面二选一提示、离线待同步队列、历史回滚：Phase 3。
+- 409 冲突的界面二选一提示已由 §4 的助手侧栏实现（`docs/assistant-sidebar.md`，
+  `parseHubConfigConflict` + IPC 的 `HUB_CONFIG_CONFLICT:` 序列化）；离线待同步队列、历史回滚仍未做。

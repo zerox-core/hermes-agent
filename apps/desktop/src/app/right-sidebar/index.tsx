@@ -19,8 +19,10 @@ import { $focusedWorkspaceCwd } from '@/store/session-states'
 
 import { SidebarPanelLabel } from '../shell/sidebar-label'
 
+import { AssistantSidebar } from './assistant'
 import { ProjectTree } from './files/tree'
 import { useProjectTree } from './files/use-project-tree'
+import { $rightSidebarMode, setRightSidebarMode } from './store'
 
 interface RightSidebarPaneProps {
   onActivateFile: (path: string) => void
@@ -33,6 +35,8 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
   const panesFlipped = useStore($panesFlipped)
   const targetCwd = useStore($focusedWorkspaceCwd)
   const hasWorkspace = Boolean(targetCwd)
+  // §4：右侧栏模式切换（助手 / 工作台），原型 `#inspector` 的模式段。
+  const rightSidebarMode = useStore($rightSidebarMode)
 
   const {
     collapseAll,
@@ -100,26 +104,52 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
           : 'border-l shadow-[inset_0.0625rem_0_0_color-mix(in_srgb,white_18%,transparent)]'
       )}
     >
-      <FilesystemTab
-        canCollapse={canCollapse}
-        collapseNonce={collapseNonce}
-        cwd={effectiveCwd}
-        cwdName={cwdName}
-        data={data}
-        error={rootError}
-        hasWorkspace={hasWorkspace}
-        loading={rootLoading}
-        onActivateFile={onActivateFile}
-        onActivateFolder={onActivateFolder}
-        onCollapseAll={collapseAll}
-        onLoadChildren={loadChildren}
-        onNodeOpenChange={setNodeOpen}
-        onPreviewFile={previewFile}
-        onRefresh={handleRefresh}
-        onToggleShowIgnored={() => setShowIgnored(!showIgnored)}
-        openState={openState}
-        showIgnored={showIgnored}
-      />
+      <div
+        aria-label="右侧栏模式切换"
+        className="flex shrink-0 items-center gap-1 px-2.5 pb-1 pt-1"
+        role="group"
+      >
+        <Button
+          aria-pressed={rightSidebarMode === 'assistant'}
+          onClick={() => setRightSidebarMode('assistant')}
+          size="sm"
+          variant={rightSidebarMode === 'assistant' ? 'outline' : 'ghost'}
+        >
+          助手
+        </Button>
+        <Button
+          aria-pressed={rightSidebarMode === 'workbench'}
+          onClick={() => setRightSidebarMode('workbench')}
+          size="sm"
+          variant={rightSidebarMode === 'workbench' ? 'outline' : 'ghost'}
+        >
+          工作台
+        </Button>
+      </div>
+      {rightSidebarMode === 'assistant' ? (
+        <AssistantSidebar />
+      ) : (
+        <FilesystemTab
+          canCollapse={canCollapse}
+          collapseNonce={collapseNonce}
+          cwd={effectiveCwd}
+          cwdName={cwdName}
+          data={data}
+          error={rootError}
+          hasWorkspace={hasWorkspace}
+          loading={rootLoading}
+          onActivateFile={onActivateFile}
+          onActivateFolder={onActivateFolder}
+          onCollapseAll={collapseAll}
+          onLoadChildren={loadChildren}
+          onNodeOpenChange={setNodeOpen}
+          onPreviewFile={previewFile}
+          onRefresh={handleRefresh}
+          onToggleShowIgnored={() => setShowIgnored(!showIgnored)}
+          openState={openState}
+          showIgnored={showIgnored}
+        />
+      )}
     </aside>
   )
 }
