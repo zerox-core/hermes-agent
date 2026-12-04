@@ -122,7 +122,7 @@ export function getDualEndStatus(): Promise<DualEndStatus> {
   return getBridge().getStatus()
 }
 
-export function switchToCloud(): Promise<DualEndStatus> {
+export async function switchToCloud(): Promise<DualEndStatus> {
   return getBridge().switchToCloud()
 }
 

@@ -45,8 +45,8 @@ describe('DualEndSwitch', () => {
 
     render(<DualEndSwitch {...callbacks} />)
 
-    expect(screen.getByLabelText('切换到本地端')).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByLabelText('切换到云端')).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByLabelText('切换到本地端').getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByLabelText('切换到云端').getAttribute('aria-pressed')).toBe('false')
 
     fireEvent.click(screen.getByLabelText('切换到云端'))
 
@@ -56,14 +56,14 @@ describe('DualEndSwitch', () => {
   it('shows the queued count and the offline badge', () => {
     render(<DualEndSwitch {...props({ online: false, queued_count: 3 })} />)
 
-    expect(screen.getByLabelText('离线队列 3 条待发送')).toHaveTextContent('待发 3')
+    expect(screen.getByLabelText('离线队列 3 条待发送').textContent ?? '').toContain('待发 3')
     expect(screen.getByLabelText('与 Hub 断开连接')).toBeDefined()
   })
 
   it('renders nothing extra for the banner while holding the lease', () => {
     const { container } = render(<DualEndReadOnlyBanner {...props()} />)
 
-    expect(container).toBeEmptyDOMElement()
+    expect(container.firstChild).toBeNull()
   })
 })
 
@@ -73,7 +73,7 @@ describe('DualEndReadOnlyBanner', () => {
 
     render(<DualEndReadOnlyBanner {...callbacks} />)
 
-    expect(screen.getByLabelText('当前会话为只读')).toHaveTextContent('device-b')
+    expect(screen.getByLabelText('当前会话为只读').textContent ?? '').toContain('device-b')
     expect(screen.getByLabelText('请求交接')).toBeDefined()
 
     fireEvent.click(screen.getByLabelText('请求交接'))
@@ -84,7 +84,7 @@ describe('DualEndReadOnlyBanner', () => {
   it('shows the waiting state after a handover request was sent', () => {
     render(<DualEndReadOnlyBanner {...props({ held_by_me: false, read_only: true, outgoing_handover_request: true })} />)
 
-    expect(screen.getByLabelText('当前会话为只读')).toHaveTextContent('已请求交接')
+    expect(screen.getByLabelText('当前会话为只读').textContent ?? '').toContain('已请求交接')
     expect(screen.queryByLabelText('请求交接')).toBeNull()
   })
 
@@ -93,7 +93,7 @@ describe('DualEndReadOnlyBanner', () => {
 
     render(<DualEndReadOnlyBanner {...callbacks} />)
 
-    expect(screen.getByLabelText('另一端请求交接')).toHaveTextContent('desktop:device-b')
+    expect(screen.getByLabelText('另一端请求交接').textContent ?? '').toContain('desktop:device-b')
 
     fireEvent.click(screen.getByLabelText('交接会话给对方'))
 
@@ -111,13 +111,13 @@ describe('DualEndReadOnlyBanner', () => {
       />
     )
 
-    expect(screen.getByLabelText('请求交接')).toBeDisabled()
-    expect(screen.getByLabelText('当前会话为只读')).toHaveTextContent('离线队列')
+    expect((screen.getByLabelText('请求交接') as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByLabelText('当前会话为只读').textContent ?? '').toContain('离线队列')
   })
 
   it('renders nothing in local mode', () => {
     const { container } = render(<DualEndReadOnlyBanner {...props({ mode: 'local', held_by_me: false })} />)
 
-    expect(container).toBeEmptyDOMElement()
+    expect(container.firstChild).toBeNull()
   })
 })
