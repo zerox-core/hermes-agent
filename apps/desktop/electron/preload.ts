@@ -379,6 +379,16 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:hub-config:changed', listener)
     }
   },
+  // Hermes 记忆互通 §3（桌面线）：Hub 记忆的渲染器入口。
+  // 与 hubConfigSync 同款：Hub 请求走 hermes:hub-memory:*，owner token
+  // 只活在主进程，渲染器经此桥永远拿不到它；记忆卡组件留给 §4。
+  hubMemorySync: {
+    getStatus: () => ipcRenderer.invoke('hermes:hub-memory:get-status'),
+    list: () => ipcRenderer.invoke('hermes:hub-memory:list'),
+    refresh: () => ipcRenderer.invoke('hermes:hub-memory:refresh'),
+    post: payload => ipcRenderer.invoke('hermes:hub-memory:post', payload),
+    archive: payload => ipcRenderer.invoke('hermes:hub-memory:archive', payload)
+  },
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
   requestMicrophoneAccess: () => ipcRenderer.invoke('hermes:requestMicrophoneAccess'),

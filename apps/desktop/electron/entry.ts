@@ -6,6 +6,7 @@ import { app, BrowserWindow, ipcMain, safeStorage } from 'electron'
 
 import { resolveDesktopHermesHome } from './data-paths'
 import { registerHubConfigSyncIpc } from './hub-config-sync-ipc'
+import { registerHubMemorySyncIpc } from './hub-memory-sync-ipc'
 import { releasePackagedWorkingDirectory } from './packaged-working-directory'
 import { readDesktopLaunchConfig } from './renderer-heap-flags'
 import { restoreUserProxyEnv } from './updater/system-proxy-env'
@@ -113,4 +114,16 @@ if (args) {
   })
 
   void app.whenReady().then(() => hubConfigSync.start())
+
+  // Hermes 记忆互通 §3（桌面线）：Hub 记忆 IPC 接线，与配置同步共用
+  // 同一份 Hub 连接（hub-config.json / hub-config-token.json）。
+  // 未配置 Hub 地址/token 时服务保持停用，不影响启动。
+  const hubMemorySync = registerHubMemorySyncIpc({
+    ipcMain,
+    userDataDir: app.getPath('userData'),
+    safeStorage,
+    onLog: message => console.error(message)
+  })
+
+  void app.whenReady().then(() => hubMemorySync.start())
 }
