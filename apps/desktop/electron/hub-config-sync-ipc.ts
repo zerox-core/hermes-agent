@@ -34,25 +34,27 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import {
+  emptyHubConfigCache,
   HUB_CONFIG_CHANNEL,
-  HubConfigCache,
+  type HubConfigCache,
+  type HubConfigCacheIo,
   HubConfigClient,
   HubConfigError,
   HubConfigSyncService,
-  emptyHubConfigCache,
-  readHubConfigCache,
-  writeHubConfigCache,
-  type HubConfigCacheIo
+  readHubConfigCache
 } from './hub-config-sync'
-import { loadHubToken, persistHubToken, type HubTokenStoreIo } from './hub-config-token-store'
+import { type HubTokenStoreIo, loadHubToken, persistHubToken } from './hub-config-token-store'
 
 export interface HubConfigIpcMainLike {
-  handle: (channel: string, listener: (event: unknown, ...args: never[]) => unknown) => void
+  // 参数用 unknown[] 而非 never[]：Electron 的 ipcMain.handle 回调签名是
+  // (event, ...args: any[])，与 never[] 互不兼容，真实 ipcMain 传不进来。
+  handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => void
 }
 
 export interface HubConfigSafeStorageLike {
   decryptString: (encrypted: Buffer) => string
-  encryptString: (plaintext: Buffer) => Buffer
+  // Electron 的 encryptString 吃 string，返回 Buffer（见 electron/entry.ts）。
+  encryptString: (plaintext: string) => Buffer
   isEncryptionAvailable: () => boolean
 }
 
@@ -179,7 +181,7 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
         )
       }
 
-      return { encoding: 'safeStorage', value: safeStorage.encryptString(Buffer.from(plaintext, 'utf8')).toString('base64') }
+      return { encoding: 'safeStorage', value: safeStorage.encryptString(plaintext).toString('base64') }
     },
     decrypt: secret => {
       if (!secret || typeof secret !== 'object' || typeof (secret as { value?: unknown }).value !== 'string') {
@@ -208,6 +210,7 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
     }
 
     const url = baseUrl
+
     const nextClient = new HubConfigClient({
       baseUrl: url,
       getToken: () => loadHubToken(url, tokenIo),

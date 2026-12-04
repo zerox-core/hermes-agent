@@ -23,11 +23,11 @@
  * 内存，绝不进 localStorage、绝不写日志。
  */
 
+import type { HermesConfigRecord } from '@/types/hermes'
+
 import { getHermesConfigRecord, saveHermesConfig } from './config'
 import { getGlobalModelInfo, setGlobalModel } from './models'
 import { getSkills, setSkillEnabled } from './skills'
-
-import type { HermesConfigRecord } from '@/types/hermes'
 
 // ---------------------------------------------------------------------------
 // 桥接类型
@@ -435,6 +435,7 @@ export async function writeHubConfigValueDual(
 
         if (!provider || !model) {
           gateway.error = 'model.provider/model.name incomplete in Hub effective config; gateway model not changed'
+
           break
         }
 
@@ -442,11 +443,14 @@ export async function writeHubConfigValueDual(
 
         await setModel(provider, model)
         gateway.applied = true
+
         break
       }
+
       case 'skills-toggle': {
         if (!Array.isArray(value)) {
           gateway.error = 'skills.enabled must be a list'
+
           break
         }
 
@@ -464,23 +468,31 @@ export async function writeHubConfigValueDual(
         }
 
         gateway.applied = true
+
         break
       }
+
       case 'gateway-config': {
         const saveFn = deps.saveGatewayConfig || (async (record: HermesConfigRecord) => saveHermesConfig(record))
         const record: HermesConfigRecord = { [key]: value }
 
         await saveFn(record)
         gateway.applied = true
+
         break
       }
+
       case 'secret-channel':
+
       case 'unmapped':
         // 密钥不落 gateway；unmapped 的键桌面暂不自动落 gateway。
         gateway.error = mapping.kind === 'secret-channel' ? 'secrets are Hub-only and are never written to the gateway' : `no gateway target for ${key}`
+
         break
+
       default:
         gateway.error = `unsupported mapping kind for ${key}`
+
         break
     }
   } catch (error) {
@@ -560,6 +572,7 @@ export async function readHubConfigValueDual(
 
         return { source: 'gateway', value: key === 'model.provider' ? info.provider || undefined : info.model || undefined }
       }
+
       case 'skills-toggle': {
         const getSkillsFn = deps.getGatewaySkills || (async () => getSkills())
         const skills = await getSkillsFn()
@@ -569,12 +582,14 @@ export async function readHubConfigValueDual(
           value: skills.filter(skill => skill.enabled).map(skill => skill.name)
         }
       }
+
       case 'gateway-config': {
         const getRecord = deps.getGatewayConfigRecord || (async () => getHermesConfigRecord())
         const record = await getRecord()
 
         return { source: 'gateway', value: (record[key] as HubConfigValue | undefined) ?? undefined }
       }
+
       default:
         return { source: 'gateway', value: undefined }
     }

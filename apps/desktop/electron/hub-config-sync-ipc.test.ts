@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import { registerHubConfigSyncIpc } from './hub-config-sync-ipc'
 
@@ -75,7 +75,7 @@ function setup(fetchImpl?: (url: string, init?: Record<string, unknown>) => unkn
   }) as unknown as typeof fetch
 
   const safeStorage = {
-    encryptString: (plaintext: Buffer) => Buffer.from(`enc:${plaintext.toString('utf8')}`, 'utf8'),
+    encryptString: (plaintext: string) => Buffer.from(`enc:${plaintext}`, 'utf8'),
     decryptString: (encrypted: Buffer) => {
       const raw = encrypted.toString('utf8')
 

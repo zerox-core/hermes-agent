@@ -176,70 +176,99 @@ export function validateHubConfigValue(key: string, value: unknown): void {
       if (typeof value !== 'string' || !value.trim() || value.length > 128) {
         throw new HubConfigValidationError('model.provider must be a non-empty string')
       }
+
       return
+
     case 'model.name':
       if (typeof value !== 'string' || !value.trim() || value.length > 256) {
         throw new HubConfigValidationError('model.name must be a non-empty string')
       }
+
       return
+
     case 'model.fallback':
+
     case 'model.endpoint_id':
       if (typeof value !== 'string' || value.length > 256) {
         throw new HubConfigValidationError(`${key} must be a string`)
       }
+
       return
+
     case 'endpoint.base_url':
       if (typeof value !== 'string' || !(value.startsWith('http://') || value.startsWith('https://'))) {
         throw new HubConfigValidationError('endpoint.base_url must start with http:// or https://')
       }
+
       return
+
     case 'endpoint.timeout':
       if (!isNumber(value) || value < 1 || value > 600) {
         throw new HubConfigValidationError('endpoint.timeout must be a number in [1, 600]')
       }
+
       return
+
     case 'generation.temperature':
       if (!isNumber(value) || value < 0 || value > 2) {
         throw new HubConfigValidationError('generation.temperature must be a number in [0, 2]')
       }
+
       return
+
     case 'generation.max_tokens':
-      if (!Number.isInteger(value) || value < 1 || value > 200000) {
+      if (!isNumber(value) || !Number.isInteger(value) || value < 1 || value > 200000) {
         throw new HubConfigValidationError('generation.max_tokens must be an int in [1, 200000]')
       }
+
       return
+
     case 'generation.top_p':
       if (!isNumber(value) || value < 0 || value > 1) {
         throw new HubConfigValidationError('generation.top_p must be a number in [0, 1]')
       }
+
       return
+
     case 'skills.enabled':
       if (!Array.isArray(value) || value.some(v => typeof v !== 'string')) {
         throw new HubConfigValidationError('skills.enabled must be a list of strings')
       }
+
       return
+
     case 'persona.name':
       if (typeof value !== 'string' || value.length > 128) {
         throw new HubConfigValidationError('persona.name must be a string (<=128 chars)')
       }
+
       return
+
     case 'persona.prompt':
+
     case 'system_prompt':
       if (typeof value !== 'string') {
         throw new HubConfigValidationError(`${key} must be a string`)
       }
+
       return
+
     case 'memory.enabled':
+
     case 'memory.cross_channel':
       if (typeof value !== 'boolean') {
         throw new HubConfigValidationError(`${key} must be a boolean`)
       }
+
       return
+
     case 'runtime.default_mode':
       if (value !== 'local' && value !== 'cloud') {
         throw new HubConfigValidationError("runtime.default_mode must be 'local' or 'cloud'")
       }
+
       return
+
     default:
       if (TOOL_KEY_PATTERN.test(key)) {
         if (typeof value !== 'boolean') {
@@ -287,6 +316,7 @@ export function parseHubSseBuffer(text: string): HubStreamEvent[] {
 
     if (eventName === 'close') {
       events.push({ type: 'close' })
+
       continue
     }
 
@@ -333,7 +363,13 @@ type FetchFn = (url: string, init?: Record<string, unknown>) => Promise<{
   ok: boolean
   status: number
   text: () => Promise<string>
-  body?: { getReader: () => { read: () => Promise<{ done: boolean; value?: Uint8Array }> } } | null
+  body?: {
+    getReader: () => {
+      read: () => Promise<{ done: boolean; value?: Uint8Array }>
+      // stop() 的 abort 用它打断挂起的 read()，否则 start() 退不出循环。
+      cancel: () => Promise<void>
+    }
+  } | null
 }>
 
 /**
@@ -419,7 +455,7 @@ export class HubConfigClient {
     )
   }
 
-  putGlobal(key: string, value: HubConfigValue, baseVersion?: number): Promise<HubPutResult> {
+  async putGlobal(key: string, value: HubConfigValue, baseVersion?: number): Promise<HubPutResult> {
     validateHubConfigValue(key, value)
 
     return this.request<HubPutResult>(`${HUB_CONFIG_API_PREFIX}/global`, {
@@ -428,7 +464,7 @@ export class HubConfigClient {
     })
   }
 
-  putOverride(key: string, value: HubConfigValue, baseVersion?: number): Promise<HubPutResult> {
+  async putOverride(key: string, value: HubConfigValue, baseVersion?: number): Promise<HubPutResult> {
     if ((HUB_GLOBAL_ONLY_KEYS as readonly string[]).includes(key)) {
       throw new HubConfigValidationError(`${key} is global-only and cannot be overridden`)
     }
@@ -505,6 +541,7 @@ export class HubConfigClient {
     const url =
       `${this.baseUrl}${HUB_CONFIG_API_PREFIX}/stream?channel=${encodeURIComponent(this.channel)}` +
       `&after_id=${encodeURIComponent(String(afterId))}`
+
     const response = await this.fetchFn(url, {
       method: 'GET',
       headers: { Authorization: `Bearer ${token}`, Accept: 'text/event-stream' },
@@ -661,6 +698,7 @@ export function applyHubChangesToCache(
     scopes: { ...cache.scopes },
     fetchedAt: Date.now()
   }
+
   const changedKeys: string[] = []
 
   for (const change of changes) {
@@ -696,6 +734,10 @@ export interface HubConfigSyncServiceDeps {
 }
 
 const SSE_RECONNECT_DELAYS_MS = [1000, 2000, 5000, 10000, 30000]
+
+// Hub 的正常轮换是 ~300 秒一次 close。流活不到这个下限就结束，说明不是轮换
+// 而是异常（代理秒掐、服务端立即 close），必须退避而不是立刻重连。
+const SSE_MIN_HEALTHY_STREAM_MS = 5_000
 
 export class HubConfigSyncService {
   private readonly client: HubConfigClient
@@ -752,6 +794,7 @@ export class HubConfigSyncService {
     const oldScopes = this.cache.scopes
     this.cache = cacheFromEffective(effective)
     this.cache.lastHistoryId = lastHistoryId
+
     // 全量接口不带 scope：版本号没变的键沿用旧 scope，变了的等下次
     // pullChanges 补齐；写回前 putValue 也会先拉一次增量对齐。
     for (const [key, scope] of Object.entries(oldScopes)) {
@@ -759,6 +802,7 @@ export class HubConfigSyncService {
         this.cache.scopes[key] = scope
       }
     }
+
     this.lastSyncAt = Date.now()
     this.lastError = null
     this.persist()
@@ -810,6 +854,7 @@ export class HubConfigSyncService {
     }
 
     const knownScope = this.cache.scopes[key]
+
     const baseVersion =
       scope === 'global'
         ? knownScope === 'global'
@@ -818,6 +863,7 @@ export class HubConfigSyncService {
         : knownScope === 'channel'
           ? this.cache.versions[key]
           : 0
+
     const result =
       scope === 'channel'
         ? await this.client.putOverride(key, value, baseVersion)
@@ -893,6 +939,8 @@ export class HubConfigSyncService {
     }
 
     while (this.running) {
+      const streamStartedAt = Date.now()
+
       try {
         await this.runStreamOnce()
 
@@ -900,9 +948,34 @@ export class HubConfigSyncService {
           break
         }
 
-        // 流正常结束（Hub 300 秒主动 close）：先增量补齐，再立即重连。
-        delayIndex = 0
+        // 流正常结束（Hub 300 秒主动 close）：先增量补齐，再重连。
         await this.pullChanges()
+
+        // 只有「活够久」的流才算正常轮换，立刻重连；秒断的流（Hub 端异常、
+        // 代理立刻掐、close 事件紧跟着来）若也立即重连就是全速空转——对 Hub
+        // 形成自伤式请求风暴，事件循环被 SSE 解析和重试填满。秒断按错误退避。
+        if (Date.now() - streamStartedAt >= SSE_MIN_HEALTHY_STREAM_MS) {
+          delayIndex = 0
+
+          continue
+        }
+
+        const shortDelay = Math.min(
+          SSE_RECONNECT_DELAYS_MS[Math.min(delayIndex, SSE_RECONNECT_DELAYS_MS.length - 1)],
+          this.maxBackoffMs
+        )
+
+        delayIndex += 1
+        await this.sleep(shortDelay)
+
+        // sleep 是注入点（单测换成即时实现）。只靠它不住宏任务队列让出时，
+        // 秒断的流会让整个循环在微任务里空转：定时器、waitFor、stop() 全排不上，
+        // 进程堆被 SSE 解析结果撑爆。这里补一次真实的宏任务让出。
+        await new Promise(resolve => setTimeout(resolve, 0))
+
+        if (!this.running) {
+          break
+        }
       } catch (error) {
         if (!this.running) {
           break
@@ -920,6 +993,7 @@ export class HubConfigSyncService {
           SSE_RECONNECT_DELAYS_MS[Math.min(delayIndex, SSE_RECONNECT_DELAYS_MS.length - 1)],
           this.maxBackoffMs
         )
+
         delayIndex += 1
         await this.sleep(delay)
 

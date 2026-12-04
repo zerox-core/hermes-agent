@@ -1,19 +1,19 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
-  HUB_NOT_SYNCED,
-  HUB_TO_GATEWAY_MAPPING,
   applyHubEffectiveToGateway,
   getHubConfigBridge,
+  HUB_NOT_SYNCED,
+  HUB_TO_GATEWAY_MAPPING,
+  type HubConfigBridge,
+  type HubEffectiveConfig,
   hubMappingForKey,
   isHubKeyOverridable,
   onHubConfigChanged,
   putHubConfigValue,
   readHubConfigValueDual,
   setHubModelDual,
-  writeHubConfigValueDual,
-  type HubConfigBridge,
-  type HubEffectiveConfig
+  writeHubConfigValueDual
 } from './hub-config'
 
 vi.mock('./config', () => ({

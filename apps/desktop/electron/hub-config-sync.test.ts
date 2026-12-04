@@ -1,14 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
+  applyHubChangesToCache,
+  cacheFromEffective,
+  emptyHubConfigCache,
   HubConfigAuthError,
   HubConfigClient,
   HubConfigConflictError,
   HubConfigSyncService,
   HubConfigValidationError,
-  applyHubChangesToCache,
-  cacheFromEffective,
-  emptyHubConfigCache,
   parseHubSseBuffer,
   readHubConfigCache,
   validateHubConfigValue,
@@ -162,6 +162,7 @@ describe('HubConfigClient', () => {
 
       return jsonResponse(200, EFFECTIVE)
     })
+
     const client = new HubConfigClient({ baseUrl: 'https://hub.example.com/', getToken: () => 'tok-desktop', fetchFn: fn as never })
 
     await expect(client.getEffective()).resolves.toEqual(EFFECTIVE)
@@ -195,6 +196,7 @@ describe('HubConfigClient', () => {
         }
       })
     )
+
     const client = new HubConfigClient({ baseUrl: 'https://hub.example.com', getToken: () => 'tok-desktop', fetchFn: fn as never })
 
     await expect(client.putGlobal('model.name', 'stale-write', 1)).rejects.toMatchObject({
@@ -218,6 +220,7 @@ describe('HubConfigClient', () => {
         'event: close\ndata: {"reason": "server-timeout"}\n\n'
       ])
     )
+
     const client = new HubConfigClient({ baseUrl: 'https://hub.example.com', getToken: () => 'tok-desktop', fetchFn: fn as never })
     const seen: unknown[] = []
 
@@ -286,6 +289,7 @@ function serviceWithFetch(
   const { calls, fn } = mockFetch(handler)
   const { io } = memoryCacheIo()
   const client = new HubConfigClient({ baseUrl: 'https://hub.example.com', getToken: () => 'tok-desktop', fetchFn: fn as never })
+
   const service = new HubConfigSyncService({
     client,
     cacheIo: io,
@@ -359,6 +363,7 @@ describe('HubConfigSyncService', () => {
 
   it('start() pulls on launch, follows one SSE event with an incremental catch-up, and stops cleanly', async () => {
     const seen: string[][] = []
+
     const { service } = serviceWithFetch((url: string) => {
       if (url.includes('/stream')) {
         return sseResponse([
