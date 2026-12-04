@@ -91,6 +91,35 @@ owner token 鉴权，与 `/api/config` 同源）后，把它换成真正的 Hub
   新增主进程 IPC（Hub 配置 IPC 已在 Phase 2 接好），所以
   `electron/entry.ts` 也无需改动。
 
+已做（收尾挂载，2026-12-04）：`src/app/hermes-layout/workspace-mount.tsx`
+（新）+ `src/app/contrib/surfaces.tsx` 只改两处（import 一行、
+`chatView` 包一层 `HermesLayoutWorkspace`）。上游 workspace 经核对
+是 `ChatRoutesSurface`（没有独立的 workspace.tsx），顶栏是
+`app/shell/titlebar-controls.tsx` 的 `titleBar.center/right` Slot。
+
+字段核对（main `d575f189`，逐一对过源码）：
+- `$sessionTiles` 是 `SessionTile[]`，只有 `storedSessionId` /
+  `runtimeId?` / `workspaceTabTitle?` 等，**没有** `title` /
+  `project` / `threadId` / `updatedAt`——挂载不读这些字段。
+- 标题取 `$sessions`（`SessionInfo`）的 `title`，取不到用
+  `workspaceTabTitle`，再取不到由 `toLayoutSession` 用 id 短尾兜底。
+- 项目取 `SessionInfo.cwd` 经 `projectNameForCwd()` 的命名项目名；
+  `updatedAt` 取 `SessionInfo.last_active`。
+- `threadId`：桌面侧 `SessionInfo` / `SessionTile` /
+  `ClientSessionState` 里都没有该字段，跨端 main 暂无法区分，
+  挂载不传 `threadId`，会话一律判本地项目；等桌面携带
+  `threadId` 后再接。
+- `models` 暂传 `[]`（网关模型目录没有 plain-list 的 store，
+  `ModelSelector` 如实显示空态，不编模型清单）；
+  `workbenchBodies` / `assistantBody` 暂不传（上游组件未核对到
+  可直接复用的导出，`RightPanel` 有空态占位）。
+- 切走挂起已连 `releaseSessionTranscript`（只收回 evictable 会话）；
+  上游选中会话同步进布局层 `activateSession`；挂起会话点开后
+  runtime 状态一到即调 `finishSessionLoading`。
+- 已知并存（后续拆上游 pane 时处理，不在本轮改）：上游侧栏与
+  右栏仍在，与壳的左栏/右栏并存；`registerHermesLayout()` 的
+  `EndpointSwitch` 与壳顶栏的开关并存。
+
 待本地做（一步挂载壳，见 `HermesLayoutShell` 的 props）：
 
 ```tsx
@@ -141,10 +170,9 @@ pnpm exec eslint src/app/hermes-layout          # 如仓库配有该命令
 
 ## 未完成 / 阻塞
 
-- `HermesLayoutShell` 尚未挂进上游 workspace（需要本地按上节
-  “待本地做”一步接线；沙盒无法验证 `$sessionTiles` 行的
-  title/project/runtimeId 字段名，`adapters.ts` 用了调用方提供的
-  mapper，不猜字段）。
+- `HermesLayoutShell` 已挂进上游 workspace（见上节“已做（收尾挂载）”；
+  字段名已逐一核对，见该节；遗留：`threadId` 未接、`models=[]`、
+  `workbenchBodies` 未接、上游侧栏/右栏与壳并存，见上节）。
 - `pnpm vitest / typecheck / lint` 未在沙盒跑过（见上），以本地/CI
   为准；若类型检查报 `@/api/hub-config` 等别名问题，按仓库
   `tsconfig.json` 的 paths 核对（上游同类文件均用 `@/` 别名）。
