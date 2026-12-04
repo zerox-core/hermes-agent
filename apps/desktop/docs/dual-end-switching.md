@@ -93,8 +93,16 @@ preload 通道映射、渲染器路由决策、顶栏与横幅渲染及回调。
 
 ## 未做 / 后续（D 联调与跟进项，留待本地）
 
-- **顶栏挂载**：`DualEndSwitch` / `DualEndReadOnlyBanner` 挂进顶栏与聊天区
-  顶部（一行引入 + 回调接 `src/api/dual-end.ts`），顶栏所在文件需本地确认。
+- **顶栏挂载**：`DualEndSwitch` 已挂进顶栏（收尾，2026-12-04）——新
+  `src/components/dual-end-titlebar.tsx`（状态接 `src/api/dual-end.ts`，
+  无桥时显示“双端状态未知”不崩）+ `src/main.tsx` 调
+  `registerDualEndTitlebar()`（`titleBar.center`，沿用 §1 已验证的
+  registry 模式）。顶栏文件已核对：`app/shell/titlebar-controls.tsx`
+  渲染 `<Slot area="titleBar.center" />`，该文件本身无需改动。
+  `DualEndReadOnlyBanner` 仍未挂（要进 `app/chat/index.tsx` 的
+  ChatView 顶部，不是顶栏一行接线，留待后续）。另注意：§1 的
+  `EndpointSwitch` 与本开关同槽位，两分支合流时应由本开关取代，
+  不要并存两个双端开关。
 - **Hub `/chat` 接入 desktop**：`/chat` 目前 `require_channel` 只放行
   android/web，桌面 POST 会收 403（本轮如实返回，不谎报已发送；队列条目
   保留待重放）。跟进：Hub 把 desktop 纳入 `/chat` 渠道，并在写路径调
@@ -130,8 +138,16 @@ preload 通道映射、渲染器路由决策、顶栏与横幅渲染及回调。
 
 ## 未做 / 后续（D 联调与跟进项，留待本地）
 
-- **顶栏挂载**：`DualEndSwitch` / `DualEndReadOnlyBanner` 挂进顶栏与聊天区
-  顶部（一行引入 + 回调接 `src/api/dual-end.ts`），顶栏所在文件需本地确认。
+- **顶栏挂载**：`DualEndSwitch` 已挂进顶栏（收尾，2026-12-04）——新
+  `src/components/dual-end-titlebar.tsx`（状态接 `src/api/dual-end.ts`，
+  无桥时显示“双端状态未知”不崩）+ `src/main.tsx` 调
+  `registerDualEndTitlebar()`（`titleBar.center`，沿用 §1 已验证的
+  registry 模式）。顶栏文件已核对：`app/shell/titlebar-controls.tsx`
+  渲染 `<Slot area="titleBar.center" />`，该文件本身无需改动。
+  `DualEndReadOnlyBanner` 仍未挂（要进 `app/chat/index.tsx` 的
+  ChatView 顶部，不是顶栏一行接线，留待后续）。另注意：§1 的
+  `EndpointSwitch` 与本开关同槽位，两分支合流时应由本开关取代，
+  不要并存两个双端开关。
 - **Hub `/chat` 接入 desktop**：`/chat` 目前 `require_channel` 只放行
   android/web，桌面 POST 会收 403（本轮如实返回，不谎报已发送；队列条目
   保留待重放）。跟进：Hub 把 desktop 纳入 `/chat` 渠道，并在写路径调
