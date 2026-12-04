@@ -1,5 +1,7 @@
 // Loaded by src/entry.ts once the machine's shared UI preferences hydrated.
 import './styles.css'
+// Hermes §1 layout theme (warm ivory + terracotta, .hl-* classes).
+import './app/hermes-layout/theme.css'
 // Install the loopback browser host before any store/App modules evaluate.
 // Electron preload remains authoritative when its bridge already exists.
 import './lib/browser-desktop-bridge-install'
@@ -42,6 +44,7 @@ import { isTransparentWindow } from './lib/transparent-windows'
 import { startUiPreferencesSync } from './lib/ui-preferences/sync'
 import { installBrowserTabTitle } from './store/browser-tab-title'
 import { ThemeProvider } from './themes/context'
+import { registerHermesLayout } from './app/hermes-layout/register'
 
 installClipboardShim()
 // Chromium serializes selection copies (Cmd+C, right-click Copy) with the
@@ -92,6 +95,10 @@ if (winParam === 'overlay') {
   // main window's visibility state to :root so decorative infinite
   // animations stop producing frames when nobody can see them.
   installRendererAnimationPauseState()
+
+  // Hermes §1 layout: titleBar endpoint switch / connection status /
+  // task-center entry (main window only; overlay/quick/wake skip it).
+  registerHermesLayout()
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
