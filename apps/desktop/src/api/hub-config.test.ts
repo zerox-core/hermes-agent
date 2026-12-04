@@ -9,7 +9,6 @@ import {
   hubMappingForKey,
   isHubKeyOverridable,
   onHubConfigChanged,
-  parseHubConfigConflict,
   putHubConfigValue,
   readHubConfigValueDual,
   setHubModelDual,
@@ -34,6 +33,10 @@ vi.mock('./skills', () => ({
 }))
 
 import { getHermesConfigRecord, saveHermesConfig } from './config'
+// §4 409：parseHubConfigConflict 的字母序位置与主干新增的 parseHubHistoryValue
+// 是同一锚点（onHubConfigChanged 之后），放进主 import 会合并不上；单独成句
+// 放在 './config' 与 './models' 之间，与同组 import 仍按路径升序。
+import { parseHubConfigConflict } from './hub-config'
 import { getGlobalModelInfo, setGlobalModel } from './models'
 import { getSkills, setSkillEnabled } from './skills'
 
@@ -149,6 +152,48 @@ describe('HUB_TO_GATEWAY_MAPPING', () => {
     expect(HUB_NOT_SYNCED.join('\n')).toContain('hermes.desktop.*')
   })
 })
+
+// §4 409：以下 describe 原在文件尾（与主干新增的三个 describe 同一锚点），
+// 移到此处（HUB_TO_GATEWAY_MAPPING describe 之后）以便合并。
+describe('parseHubConfigConflict', () => {
+  const detail = {
+    error: 'conflict',
+    key: 'persona.name',
+    server_value: 'Hub 上的名字',
+    server_version: 7,
+    updated_at: 1799,
+    updated_by: 'web:zhuxice'
+  }
+
+  it('parses the IPC-serialized form (prefix + detail JSON in the message)', () => {
+    expect(parseHubConfigConflict(new Error(`${HUB_CONFIG_CONFLICT_PREFIX}${JSON.stringify(detail)}`))).toEqual({
+      key: 'persona.name',
+      serverValue: 'Hub 上的名字',
+      serverVersion: 7,
+      updatedAt: 1799,
+      updatedBy: 'web:zhuxice'
+    })
+  })
+
+  it('parses a directly thrown conflict with a detail field', () => {
+    const error = new Error('Hub config conflict on persona.name: server is at version 7') as Error & {
+      detail: unknown
+    }
+
+    error.detail = detail
+
+    expect(parseHubConfigConflict(error)?.serverVersion).toBe(7)
+  })
+
+  it('returns null for non-conflict errors and malformed payloads', () => {
+    expect(parseHubConfigConflict(new Error('Hub down'))).toBeNull()
+    expect(parseHubConfigConflict(new Error(`${HUB_CONFIG_CONFLICT_PREFIX}not-json`))).toBeNull()
+    expect(parseHubConfigConflict(new Error(`${HUB_CONFIG_CONFLICT_PREFIX}${JSON.stringify({ key: 'x' })}`))).toBeNull()
+    expect(parseHubConfigConflict(null)).toBeNull()
+    expect(parseHubConfigConflict('conflict')).toBeNull()
+  })
+})
+
 
 describe('putHubConfigValue', () => {
   it('rejects unknown keys and per-channel memory overrides without touching the bridge', async () => {
@@ -353,44 +398,5 @@ describe('onHubConfigChanged', () => {
 
     off()
     expect(unsubscribe).toHaveBeenCalled()
-  })
-})
-
-describe('parseHubConfigConflict', () => {
-  const detail = {
-    error: 'conflict',
-    key: 'persona.name',
-    server_value: 'Hub 上的名字',
-    server_version: 7,
-    updated_at: 1799,
-    updated_by: 'web:zhuxice'
-  }
-
-  it('parses the IPC-serialized form (prefix + detail JSON in the message)', () => {
-    expect(parseHubConfigConflict(new Error(`${HUB_CONFIG_CONFLICT_PREFIX}${JSON.stringify(detail)}`))).toEqual({
-      key: 'persona.name',
-      serverValue: 'Hub 上的名字',
-      serverVersion: 7,
-      updatedAt: 1799,
-      updatedBy: 'web:zhuxice'
-    })
-  })
-
-  it('parses a directly thrown conflict with a detail field', () => {
-    const error = new Error('Hub config conflict on persona.name: server is at version 7') as Error & {
-      detail: unknown
-    }
-
-    error.detail = detail
-
-    expect(parseHubConfigConflict(error)?.serverVersion).toBe(7)
-  })
-
-  it('returns null for non-conflict errors and malformed payloads', () => {
-    expect(parseHubConfigConflict(new Error('Hub down'))).toBeNull()
-    expect(parseHubConfigConflict(new Error(`${HUB_CONFIG_CONFLICT_PREFIX}not-json`))).toBeNull()
-    expect(parseHubConfigConflict(new Error(`${HUB_CONFIG_CONFLICT_PREFIX}${JSON.stringify({ key: 'x' })}`))).toBeNull()
-    expect(parseHubConfigConflict(null)).toBeNull()
-    expect(parseHubConfigConflict('conflict')).toBeNull()
   })
 })

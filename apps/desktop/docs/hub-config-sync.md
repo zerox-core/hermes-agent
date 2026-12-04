@@ -63,7 +63,9 @@ gateway 连接配置与各类授权、会话内容与记忆正文、当次会话
 - 读：Hub 生效值优先，某键查不到再回退 gateway 旧读
   （`readHubConfigValueDual`）。
 - 冲突：写前先增量拉取对齐对应行（全局行/覆盖行）的版本号；真并发时 Hub
-  返回 409，桌面不静默覆盖，由界面提示二选一。
+  返回 409，桌面不静默覆盖，由界面提示二选一。§4 的助手侧栏实现了该二选一
+  （`docs/assistant-sidebar.md`，`parseHubConfigConflict` + IPC 的
+  `HUB_CONFIG_CONFLICT:` 序列化）；离线队列与历史回滚见“未做 / 后续”。
 
 ## 模块
 
@@ -100,5 +102,4 @@ token 加密落盘与拒写、IPC 通道与状态不泄 token、映射表完整�
 - `src/global.d.ts` 的 `hubConfigSync` 完整类型声明：本轮用局部窄类型承接，
   后续单独小 PR 补（该文件 85KB，MCP 无 patch 接口）。
 - 接线从 `entry.ts` 搬进 `main.ts`（见上表）：等有 patch 手段或本地开发时做。
-- 409 冲突的界面二选一提示已由 §4 的助手侧栏实现（`docs/assistant-sidebar.md`，
-  `parseHubConfigConflict` + IPC 的 `HUB_CONFIG_CONFLICT:` 序列化）；离线待同步队列、历史回滚仍未做。
+- 409 冲突的界面二选一提示、离线待同步队列、历史回滚：Phase 3。
