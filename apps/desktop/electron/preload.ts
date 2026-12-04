@@ -356,6 +356,18 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   // (Electron logs a stack for every rejected invoke). Turn it back into the
   // rejection the renderer expects — see electron/api-expected-404.ts.
   api: request => ipcRenderer.invoke('hermes:api', request).then(unwrapExpectedNotFound),
+  // Hermes 记忆互通 §3（桌面线）：Hub 记忆的渲染器入口。
+  // 与 hubConfigSync 同款：Hub 请求走 hermes:hub-memory:*，owner token
+  // 只活在主进程，渲染器经此桥永远拿不到它；记忆卡组件留给 §4。
+  // 注：本块放在 hubConfigSync 之前（而非 dualEnd 之后），只为与 main 的
+  // dualEnd 插入点错开锚点、避免三方合并冲突；对象属性顺序不影响行为。
+  hubMemorySync: {
+    getStatus: () => ipcRenderer.invoke('hermes:hub-memory:get-status'),
+    list: () => ipcRenderer.invoke('hermes:hub-memory:list'),
+    refresh: () => ipcRenderer.invoke('hermes:hub-memory:refresh'),
+    post: payload => ipcRenderer.invoke('hermes:hub-memory:post', payload),
+    archive: payload => ipcRenderer.invoke('hermes:hub-memory:archive', payload)
+  },
   // Hermes 配置同步 Phase 2（桌面线）：Hub 配置的渲染器入口。
   // 这里的 "Hub" 是 Johnson 的 Hermes Hub 服务器（/api/config），不是 Skills Hub。
   // 与 hermes:api（gateway）严格分开：Hub 请求走 hermes:hub-config:*，
@@ -404,16 +416,6 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
       return () => ipcRenderer.removeListener('hermes:dual-end:changed', listener)
     }
-  },
-  // Hermes 记忆互通 §3（桌面线）：Hub 记忆的渲染器入口。
-  // 与 hubConfigSync 同款：Hub 请求走 hermes:hub-memory:*，owner token
-  // 只活在主进程，渲染器经此桥永远拿不到它；记忆卡组件留给 §4。
-  hubMemorySync: {
-    getStatus: () => ipcRenderer.invoke('hermes:hub-memory:get-status'),
-    list: () => ipcRenderer.invoke('hermes:hub-memory:list'),
-    refresh: () => ipcRenderer.invoke('hermes:hub-memory:refresh'),
-    post: payload => ipcRenderer.invoke('hermes:hub-memory:post', payload),
-    archive: payload => ipcRenderer.invoke('hermes:hub-memory:archive', payload)
   },
   notify: payload => ipcRenderer.invoke('hermes:notify', payload),
   claimStartupLatency: () => ipcRenderer.invoke('hermes:startup-latency:claim'),
