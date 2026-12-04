@@ -12,6 +12,7 @@ import { readDesktopLaunchConfig } from './renderer-heap-flags'
 import { restoreUserProxyEnv } from './updater/system-proxy-env'
 import { wslgLaunchArgs } from './wslg-launch'
 import { spawnWslgLaunch } from './wslg-launch-process'
+import { registerHubMemorySyncIpc } from './hub-memory-sync-ipc' // §3：放 import 块末尾，与 §2 的 import 插入点错开锚点
 
 // A Desktop relaunched by an update (any rung: hand-off script, staged updater,
 // Start-Process) must not keep the system proxy the update's children were given.
@@ -94,6 +95,20 @@ if (args) {
   }
 } else {
   await import('./main')
+
+  // Hermes 记忆互通 §3（桌面线）：Hub 记忆 IPC 接线，与配置同步共用
+  // 同一份 Hub 连接（hub-config.json / hub-config-token.json）。
+  // 未配置 Hub 地址/token 时服务保持停用，不影响启动。
+  // 注：接线放在配置同步接线之前（顺序无关），只为与 main 的 §2 接线
+  // 插入点错开锚点、避免三方合并冲突。
+  const hubMemorySync = registerHubMemorySyncIpc({
+    ipcMain,
+    userDataDir: app.getPath('userData'),
+    safeStorage,
+    onLog: message => console.error(message)
+  })
+
+  void app.whenReady().then(() => hubMemorySync.start())
 
   // Hermes 配置同步 Phase 2（桌面线）：Hub IPC 接线。main.ts 是约 690KB
   // 的单文件，GitHub MCP 没有 patch 接口，本轮不整文件重写；bundle 的
