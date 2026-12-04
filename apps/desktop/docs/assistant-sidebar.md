@@ -20,7 +20,7 @@
 
 | 卡 | 内容 | 数据源 |
 | --- | --- | --- |
-| 人设卡 | 当前人设名 + 一句话摘要；点开改名与提示词 | Hub 生效配置 `persona.name` / `persona.prompt` / `system_prompt`（`src/api/assistant.ts` 的 `getAssistantPersona`）；Hub 优先，缺失回退 gateway（键名按映射表换算：`display.personality` / `agent.personalities` / `system_prompt`，因为 gateway 记录里没有 `persona.*` 键） |
+| 人设卡 | 当前人设名 + 一句话摘要；点开改名与提示词 | Hub 生效配置 `persona.name` / `persona.prompt` / `system_prompt`（`src/api/assistant.ts` 的 `getAssistantPersona`）；Hub 优先，缺失回退 gateway（键名按映射表换算：`display.personality` / `agent.personalities` / `system_prompt`，因为 gateway 记录里没有 `persona.*` 键）；整体 `source` 以 `persona.name` 的来源为准（人名是身份标识键），即使 `prompt` / `system_prompt` 来自 Hub，只要 name 来自 gateway，整体仍为 gateway |
 | 记忆卡 | 最近记忆条目（来源端 + 时间），点开看详情；只读 | §3 的 Hub 记忆检索共用接口（`AssistantMemoryDeps.recent`，默认读 preload 的 `hubMemory` 桥）；记忆的编辑与删除不做 |
 | 连接状态卡 | 头像、端点（本地/云端）、持有/只读、Hub 配置与同步时间 | 端点取 Hub 生效的 `runtime.default_mode`；持有/只读是当前会话在本桌面的写状态（`isStoredTranscriptReadOnly` 的结论），不是 §2 的 Hub 租约 |
 | Token 用量卡 | 当前会话用量摘要（总量、输入/输出、调用、花费）；详情展开上下文占用与每日热力图 | 当前会话用量取聚焦会话 `ClientSessionState.usage`（状态栏同款来源）；每日用量复用 §1.2.6 热力图的数据形状（`TokenUsageSummary.days`，53×7） |

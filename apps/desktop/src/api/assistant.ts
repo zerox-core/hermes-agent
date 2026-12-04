@@ -51,7 +51,7 @@ export interface AssistantPersona {
   summary: string
   /** 摘要取自哪一段：人设提示词 / 系统提示词 / 无。 */
   summarySource: 'none' | 'persona.prompt' | 'system_prompt'
-  /** 读到值的来源：Hub 生效值优先，查不到回退 gateway 旧读。 */
+  /** 整体来源：以 `persona.name` 的来源为准（人名是身份标识键）；Hub 生效值优先，查不到回退 gateway 旧读。 */
   source: 'gateway' | 'hub'
   /** Hub 里各键的版本号（写回 409 排错与界面展示用；gateway 回退时为空）。 */
   versions: { name?: number; prompt?: number; systemPrompt?: number }
@@ -118,6 +118,7 @@ export function summarizePersona(
  * 读当前人设：Hub 生效值优先；某键 Hub 里没有，再按映射表读 gateway
  * 记录的对应字段。Hub 未配置/不可达时整体回退 gateway；两边都读不到
  * 则抛错，由界面显示“人设不可用”，不拿空值假装读到了。
+ * 整体 `source` 以 `persona.name` 的来源为准（人名是身份标识键）。
  */
 export async function getAssistantPersona(deps: AssistantPersonaDeps = {}): Promise<AssistantPersona> {
   const getEffective = deps.getEffective || getHubEffectiveConfig
@@ -190,8 +191,9 @@ export async function getAssistantPersona(deps: AssistantPersonaDeps = {}): Prom
   const prompt = promptRead.value ?? ''
   const systemPrompt = systemRead.value ?? ''
   const { summary, summarySource } = summarizePersona(prompt, systemPrompt)
-  const source: 'gateway' | 'hub' =
-    nameRead.source === 'hub' || promptRead.source === 'hub' || systemRead.source === 'hub' ? 'hub' : 'gateway'
+  // 整体 source 以 persona.name 的来源为准：人名是身份标识键；即使
+  // prompt / system_prompt 来自 Hub，只要 name 来自 gateway，整体仍为 gateway。
+  const source: 'gateway' | 'hub' = nameRead.source
 
   return {
     name,

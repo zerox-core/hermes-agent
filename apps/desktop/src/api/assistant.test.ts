@@ -69,7 +69,8 @@ describe('summarizePersona', () => {
   })
 
   it('truncates a long first sentence', () => {
-    const long = '这是一个很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长的句子。下一句。'
+    // 首句 77 字，确实超过 60 字截断阈值（原句首句实测 47 字，未触发截断）。
+    const long = '这是一个很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长很长的句子。下一句。'
 
     expect(summarizePersona(long, '').summary.endsWith('…')).toBe(true)
     expect(summarizePersona(long, '').summary.length).toBeLessThanOrEqual(61)
