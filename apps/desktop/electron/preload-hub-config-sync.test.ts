@@ -24,9 +24,12 @@ vi.mock('electron', () => ({
 
 type HubBridge = {
   clearConnection: () => Promise<unknown>
+  clearPendingWrite: (payload: unknown) => Promise<unknown>
   deleteOverride: (payload: unknown) => Promise<unknown>
   getChanges: (payload: unknown) => Promise<unknown>
   getEffective: () => Promise<unknown>
+  getHistory: (payload: unknown) => Promise<unknown>
+  getPendingWrites: () => Promise<unknown>
   getSecret: (payload: unknown) => Promise<unknown>
   getStatus: () => Promise<unknown>
   listSecrets: () => Promise<unknown>
@@ -34,6 +37,7 @@ type HubBridge = {
   putGlobal: (payload: unknown) => Promise<unknown>
   putOverride: (payload: unknown) => Promise<unknown>
   putSecret: (payload: unknown) => Promise<unknown>
+  replayPendingWrites: () => Promise<unknown>
   setConnection: (payload: unknown) => Promise<unknown>
   syncNow: () => Promise<unknown>
 }
@@ -63,6 +67,10 @@ it('forwards Hub calls to hermes:hub-config:* channels, never to hermes:api', as
   await exposed.putGlobal({ key: 'model.name', value: 'hermes-large' })
   await exposed.putOverride({ key: 'model.name', value: 'hermes-light' })
   await exposed.deleteOverride({ key: 'model.name' })
+  await exposed.getHistory({ key: 'model.name' })
+  await exposed.getPendingWrites()
+  await exposed.replayPendingWrites()
+  await exposed.clearPendingWrite({ taskId: 'global:model.name' })
   await exposed.listSecrets()
   await exposed.putSecret({ provider: 'openai', api_key: 'sk-test' })
 
@@ -74,6 +82,10 @@ it('forwards Hub calls to hermes:hub-config:* channels, never to hermes:api', as
     'hermes:hub-config:put-global',
     'hermes:hub-config:put-override',
     'hermes:hub-config:delete-override',
+    'hermes:hub-config:get-history',
+    'hermes:hub-config:get-pending-writes',
+    'hermes:hub-config:replay-pending-writes',
+    'hermes:hub-config:clear-pending-write',
     'hermes:hub-config:list-secrets',
     'hermes:hub-config:put-secret'
   ])
