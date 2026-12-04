@@ -5,14 +5,22 @@ import {
   HUB_TO_GATEWAY_MAPPING,
   applyHubEffectiveToGateway,
   getHubConfigBridge,
+  getHubConfigHistory,
+  getHubPendingWrites,
   hubMappingForKey,
+  isHubConfigConflictError,
   isHubKeyOverridable,
   onHubConfigChanged,
+  parseHubHistoryValue,
   putHubConfigValue,
   readHubConfigValueDual,
+  replayHubPendingWrites,
+  resolveHubConfigConflictUseMine,
+  rollbackHubConfigToHistory,
   setHubModelDual,
   writeHubConfigValueDual,
   type HubConfigBridge,
+  type HubConfigHistoryEntry,
   type HubEffectiveConfig
 } from './hub-config'
 
@@ -45,6 +53,7 @@ const mockedSetSkill = vi.mocked(setSkillEnabled)
 function installBridge(overrides: Partial<HubConfigBridge> = {}): HubConfigBridge {
   const bridge: HubConfigBridge = {
     clearConnection: vi.fn(),
+    clearPendingWrite: vi.fn(),
     deleteOverride: vi.fn(),
     getChanges: vi.fn(),
     getEffective: vi.fn().mockResolvedValue({
@@ -54,6 +63,8 @@ function installBridge(overrides: Partial<HubConfigBridge> = {}): HubConfigBridg
       versions: { 'model.provider': 1, 'model.name': 1 },
       updated_at: {}
     }),
+    getHistory: vi.fn().mockResolvedValue({ history: [], key: '' }),
+    getPendingWrites: vi.fn().mockResolvedValue({ writes: [] }),
     getSecret: vi.fn(),
     getStatus: vi.fn(),
     listSecrets: vi.fn(),
@@ -74,6 +85,7 @@ function installBridge(overrides: Partial<HubConfigBridge> = {}): HubConfigBridg
       version: 1
     })),
     putSecret: vi.fn(),
+    replayPendingWrites: vi.fn(),
     setConnection: vi.fn(),
     syncNow: vi.fn(),
     ...overrides
@@ -282,5 +294,110 @@ describe('onHubConfigChanged', () => {
 
     off()
     expect(unsubscribe).toHaveBeenCalled()
+  })
+})
+
+describe('config history and rollback', () => {
+  const entry: HubConfigHistoryEntry = {
+    id: 7,
+    scope: 'global',
+    channel: '',
+    key: 'model.name',
+    old_value: '"hermes-small"',
+    new_value: '"hermes-large"',
+    version: 4,
+    updated_by: 'web:zhuxice',
+    updated_at: 1700000100
+  }
+
+  it('parses Hub JSON-string history values', () => {
+    expect(parseHubHistoryValue('"hermes-small"')).toBe('hermes-small')
+    expect(parseHubHistoryValue('0.7')).toBe(0.7)
+    expect(parseHubHistoryValue('["a", "b"]')).toEqual(['a', 'b'])
+    expect(parseHubHistoryValue('null')).toBeNull()
+  })
+
+  it('rollback writes the old value through the normal global path', async () => {
+    const bridge = installBridge()
+
+    await rollbackHubConfigToHistory(entry)
+
+    expect(bridge.putGlobal).toHaveBeenCalledWith({ key: 'model.name', value: 'hermes-small' })
+    expect(bridge.putOverride).not.toHaveBeenCalled()
+  })
+
+  it('rollback of a channel entry goes through putOverride', async () => {
+    const bridge = installBridge()
+
+    await rollbackHubConfigToHistory({ ...entry, scope: 'channel', channel: 'desktop' })
+
+    expect(bridge.putOverride).toHaveBeenCalledWith({ key: 'model.name', value: 'hermes-small' })
+  })
+
+  it('refuses rollback when there is no previous value or only a secret placeholder', async () => {
+    installBridge()
+
+    await expect(rollbackHubConfigToHistory({ ...entry, old_value: 'null' })).rejects.toThrow(
+      /no previous value/
+    )
+    await expect(
+      rollbackHubConfigToHistory({ ...entry, key: 'secret.openai.api_key', old_value: '{"changed": true}' })
+    ).rejects.toThrow(/secret history/)
+  })
+
+  it('getHubConfigHistory asks the bridge for one key at a time', async () => {
+    const bridge = installBridge({
+      getHistory: vi.fn().mockResolvedValue({ history: [entry], key: 'model.name' })
+    })
+
+    const result = await getHubConfigHistory('model.name')
+
+    expect(bridge.getHistory).toHaveBeenCalledWith({ key: 'model.name' })
+    expect(result.history).toHaveLength(1)
+  })
+})
+
+describe('409 conflict helpers', () => {
+  it('recognises a conflict from the main-process error message', () => {
+    expect(isHubConfigConflictError(new Error('Hub config conflict on model.name: server is at version 9'))).toBe(
+      true
+    )
+    expect(isHubConfigConflictError(new Error('409 version_conflict'))).toBe(true)
+    expect(isHubConfigConflictError(new Error('fetch failed'))).toBe(false)
+    expect(isHubConfigConflictError(new Error('Hub request failed (400)'))).toBe(false)
+  })
+
+  it('resolveConflictUseMine rewrites through the normal put path (base realigns in main)', async () => {
+    const bridge = installBridge()
+
+    await resolveHubConfigConflictUseMine('model.name', 'mine', 'global')
+
+    expect(bridge.putGlobal).toHaveBeenCalledWith({ key: 'model.name', value: 'mine' })
+  })
+})
+
+describe('offline queue bridge', () => {
+  it('getHubPendingWrites and replayHubPendingWrites forward to the bridge', async () => {
+    const bridge = installBridge({
+      getPendingWrites: vi.fn().mockResolvedValue({
+        writes: [{ taskId: 'global:model.name', key: 'model.name', value: 'm', scope: 'global', baseVersion: 1, retryCount: 0, status: 'pending', lastError: null, createdAt: 1, updatedAt: 1 }]
+      }),
+      replayPendingWrites: vi.fn().mockResolvedValue({
+        replayed: 1,
+        conflicted: 0,
+        failed: 0,
+        remaining: 0,
+        stoppedOnNetwork: false,
+        pending: []
+      })
+    })
+
+    const pending = await getHubPendingWrites()
+    const replay = await replayHubPendingWrites()
+
+    expect(bridge.getPendingWrites).toHaveBeenCalled()
+    expect(pending.writes).toHaveLength(1)
+    expect(bridge.replayPendingWrites).toHaveBeenCalled()
+    expect(replay.replayed).toBe(1)
   })
 })

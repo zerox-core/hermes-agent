@@ -202,4 +202,133 @@ describe('registerHubConfigSyncIpc', () => {
     expect(status.hasToken).toBe(false)
     expect(fs.readFileSync(path.join(dir, 'hub-config-token.json'), 'utf8')).toBe('{}')
   })
+
+  it('put-global on a network failure queues the write (409-style errors never queue)', async () => {
+    let failPut = true
+    const { call, dir } = setup(async (url: string, init?: Record<string, unknown>) => {
+      if (url.includes('/changes')) {
+        return jsonResponse(200, { changes: [], server_now: 1800 })
+      }
+
+      if (url.includes('/global') && init?.method === 'PUT') {
+        if (failPut) {
+          throw new TypeError('fetch failed')
+        }
+
+        return jsonResponse(200, {
+          key: 'model.name',
+          scope: 'global',
+          updated_by: 'desktop:zhuxice',
+          value: 'hermes-xlarge',
+          version: 3
+        })
+      }
+
+      return jsonResponse(200, EFFECTIVE)
+    })
+
+    await call('hermes:hub-config:set-connection', { baseUrl: 'https://hub.example.com', token: 'tok-desktop-secret' })
+
+    const queued = (await call('hermes:hub-config:put-global', { key: 'model.name', value: 'hermes-xlarge' })) as Record<
+      string,
+      unknown
+    >
+
+    expect(queued.queued).toBe(true)
+    expect(queued.taskId).toBe('global:model.name')
+    expect(queued.key).toBe('model.name')
+
+    const pendingFile = fs.readFileSync(path.join(dir, 'hub-config-pending.json'), 'utf8')
+
+    expect(pendingFile).toContain('global:model.name')
+    expect(pendingFile).not.toContain('tok-desktop-secret')
+
+    const status = (await call('hermes:hub-config:get-status')) as Record<string, unknown>
+
+    expect(status.pendingCount).toBe(1)
+
+    const pending = (await call('hermes:hub-config:get-pending-writes')) as {
+      writes: Array<Record<string, unknown>>
+    }
+
+    expect(pending.writes).toHaveLength(1)
+    expect(pending.writes[0]?.scope).toBe('global')
+
+    // Hub recovers: replay sends the queued write and empties the queue.
+    failPut = false
+    const replay = (await call('hermes:hub-config:replay-pending-writes')) as Record<string, unknown>
+
+    expect(replay.replayed).toBe(1)
+    expect(replay.remaining).toBe(0)
+    expect(replay.stoppedOnNetwork).toBe(false)
+    const pendingAfter = (await call('hermes:hub-config:get-pending-writes')) as { writes: unknown[] }
+
+    expect(pendingAfter.writes).toEqual([])
+  })
+
+  it('put-global on a 409 still throws and does not queue', async () => {
+    const { call, dir } = setup(async (url: string, init?: Record<string, unknown>) => {
+      if (url.includes('/changes')) {
+        return jsonResponse(200, { changes: [], server_now: 1800 })
+      }
+
+      if (url.includes('/global') && init?.method === 'PUT') {
+        return jsonResponse(409, {
+          detail: {
+            error: 'version_conflict',
+            key: 'model.name',
+            server_version: 9,
+            server_value: 'other-model',
+            updated_by: 'web:zhuxice',
+            updated_at: 1700
+          }
+        })
+      }
+
+      return jsonResponse(200, EFFECTIVE)
+    })
+
+    await call('hermes:hub-config:set-connection', { baseUrl: 'https://hub.example.com', token: 'tok-desktop-secret' })
+
+    await expect(
+      call('hermes:hub-config:put-global', { key: 'model.name', value: 'hermes-xlarge' })
+    ).rejects.toThrow(/conflict/)
+    expect(fs.existsSync(path.join(dir, 'hub-config-pending.json'))).toBe(false)
+  })
+
+  it('get-history returns the Hub config_history for a key', async () => {
+    const { call } = setup(async (url: string) => {
+      if (url.includes('/history')) {
+        return jsonResponse(200, {
+          key: 'model.name',
+          history: [
+            {
+              id: 7,
+              scope: 'global',
+              channel: '',
+              key: 'model.name',
+              old_value: '"m1"',
+              new_value: '"m2"',
+              version: 4,
+              updated_by: 'web:zhuxice',
+              updated_at: 1700
+            }
+          ]
+        })
+      }
+
+      return jsonResponse(200, EFFECTIVE)
+    })
+
+    await call('hermes:hub-config:set-connection', { baseUrl: 'https://hub.example.com', token: 'tok-desktop-secret' })
+
+    const history = (await call('hermes:hub-config:get-history', { key: 'model.name' })) as {
+      history: Array<Record<string, unknown>>
+      key: string
+    }
+
+    expect(history.key).toBe('model.name')
+    expect(history.history).toHaveLength(1)
+    expect(history.history[0]?.old_value).toBe('"m1"')
+  })
 })

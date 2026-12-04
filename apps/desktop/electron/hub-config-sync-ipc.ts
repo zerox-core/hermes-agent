@@ -11,11 +11,15 @@
  * src/api/hub-config.ts）：
  *   hermes:hub-config:get-status      — 是否已配置、最后同步时间（绝不含 token）
  *   hermes:hub-config:get-effective   — 生效配置全量（缓存，未拉取过则现拉）
- *   hermes:hub-config:sync-now        — 强制全量拉取一次
- *   hermes:hub-config:put-global      — 写全局键（409 原样抛回渲染器）
- *   hermes:hub-config:put-override    — 写本端（desktop）覆盖
+ *   hermes:hub-config:sync-now        — 强制全量拉取一次（随后尽力重放离线队列）
+ *   hermes:hub-config:put-global      — 写全局键（409 原样抛回渲染器；网络异常进离线队列并返回 queued）
+ *   hermes:hub-config:put-override    — 写本端（desktop）覆盖（同上）
  *   hermes:hub-config:delete-override — 删本端覆盖，回到全局
  *   hermes:hub-config:get-changes     — 增量拉取（since 水印）
+ *   hermes:hub-config:get-history     — 某键修改历史（Hub config_history，不可删）
+ *   hermes:hub-config:get-pending-writes — 离线队列内容（只含键与值，无 token/密钥）
+ *   hermes:hub-config:replay-pending-writes — 按序重放离线队列（409 标 conflict 不自动重试）
+ *   hermes:hub-config:clear-pending-write  — 从离线队列里删一条（冲突已二选一后手动清除用）
  *   hermes:hub-config:list-secrets    — 密钥清单（provider + 尾号，不含明文）
  *   hermes:hub-config:put-secret      — 写密钥（只走加密通道）
  *   hermes:hub-config:get-secret      — 取单个密钥明文（只放内存，绝不落盘）
@@ -45,6 +49,17 @@ import {
   type HubConfigCacheIo
 } from './hub-config-sync'
 import { loadHubToken, persistHubToken, type HubTokenStoreIo } from './hub-config-token-store'
+import {
+  classifyHubConfigWriteError,
+  enqueueHubPendingWrite,
+  readHubPendingWrites,
+  removeHubPendingWrite,
+  replayHubPendingWrites,
+  writeHubPendingWrites,
+  type HubPendingReplayResult,
+  type HubPendingWriteIo,
+  type HubPendingWriteScope
+} from './hub-config-pending-queue'
 
 export interface HubConfigIpcMainLike {
   handle: (channel: string, listener: (event: unknown, ...args: never[]) => unknown) => void
@@ -71,6 +86,8 @@ export interface HubConfigStatus {
   lastHistoryId: number
   lastSyncAt: number
   since: number
+  /** 离线队列里待发送的配置写条数（0 = 无积压）。 */
+  pendingCount: number
 }
 
 export interface HubConfigSyncIpcDeps {
@@ -93,6 +110,7 @@ export interface HubConfigSyncHandle {
 const HUB_CONFIG_SETTINGS_FILE = 'hub-config.json'
 const HUB_CONFIG_CACHE_FILE = 'hub-config-cache.json'
 const HUB_CONFIG_TOKEN_FILE = 'hub-config-token.json'
+const HUB_CONFIG_PENDING_FILE = 'hub-config-pending.json'
 
 function writeFileAtomic(file: string, text: string): void {
   const tmp = `${file}.tmp`
@@ -154,6 +172,7 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
   const cacheFile = path.join(userDataDir, HUB_CONFIG_CACHE_FILE)
   const tokenFile = path.join(userDataDir, HUB_CONFIG_TOKEN_FILE)
   const settingsFile = path.join(userDataDir, HUB_CONFIG_SETTINGS_FILE)
+  const pendingFile = path.join(userDataDir, HUB_CONFIG_PENDING_FILE)
 
   const cacheIo: HubConfigCacheIo = {
     readText: () => {
@@ -168,6 +187,21 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
       }
     },
     writeText: text => writeFileAtomic(cacheFile, text)
+  }
+
+  const pendingIo: HubPendingWriteIo = {
+    readText: () => {
+      try {
+        return fs.readFileSync(pendingFile, 'utf8')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          return null
+        }
+
+        throw error
+      }
+    },
+    writeText: text => writeFileAtomic(pendingFile, text)
   }
 
   const tokenIo: HubTokenStoreIo = {
@@ -233,6 +267,13 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
 
   const getStatus = (): HubConfigStatus => {
     const cache: HubConfigCache = service ? service.getCache() : readHubConfigCache(cacheIo)
+    let pendingCount = 0
+
+    try {
+      pendingCount = readHubPendingWrites(pendingIo).length
+    } catch {
+      pendingCount = 0
+    }
 
     return {
       baseUrl,
@@ -242,7 +283,65 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
       lastError: service ? service.getLastError() : null,
       lastHistoryId: cache.lastHistoryId,
       lastSyncAt: service ? service.getLastSyncAt() : cache.fetchedAt,
-      since: cache.since
+      since: cache.since,
+      pendingCount
+    }
+  }
+
+  /** 重放离线队列（sync-now 与手动重放共用）：写前由 service 对齐
+   *  base_version，走正常 409 流程；网络异常中途停下，剩下的保留。 */
+  const replayPendingWrites = async (): Promise<HubPendingReplayResult> => {
+    const current = ensureService()
+    const writes = readHubPendingWrites(pendingIo)
+
+    if (writes.length === 0) {
+      return { replayed: 0, conflicted: 0, failed: 0, remaining: 0, stoppedOnNetwork: false, pending: [] }
+    }
+
+    const { result, writes: next } = await replayHubPendingWrites(writes, async write => {
+      await current.putValue(write.key, write.value, write.scope)
+    })
+
+    writeHubPendingWrites(pendingIo, next)
+
+    return result
+  }
+
+  /** 写 Hub：成功原样返回；网络异常进离线队列并返回 queued 结果
+   *  （调用方据此显示“已入队，联网后重放”，不要报成失败）；
+   *  409 与其它 Hub 明确拒绝原样抛回，绝不进队。 */
+  const putWithQueue = async (
+    key: string,
+    value: never,
+    scope: HubPendingWriteScope
+  ): Promise<unknown> => {
+    try {
+      return await ensureService().putValue(key, value, scope)
+    } catch (error) {
+      if (classifyHubConfigWriteError(error) !== 'network') {
+        throw error
+      }
+
+      const current = ensureService()
+      const queued = enqueueHubPendingWrite(readHubPendingWrites(pendingIo), {
+        key,
+        value: value as never,
+        scope,
+        baseVersion: current.getCache().versions[key] ?? null,
+        lastError: error instanceof Error ? error.message : String(error)
+      })
+
+      writeHubPendingWrites(pendingIo, queued)
+
+      return {
+        key,
+        scope: scope === 'channel' ? 'channel' : 'global',
+        updated_by: '',
+        value,
+        version: current.getCache().versions[key] ?? 0,
+        queued: true,
+        taskId: queued.find(entry => entry.key === key && entry.scope === scope)?.taskId
+      }
     }
   }
 
@@ -256,7 +355,9 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
     const current = ensureService()
 
     if (current.getCache().fetchedAt === 0) {
-      return current.pullEffective()
+      const effective = await current.pullEffective()
+
+      return { ...effective, scopes: current.getCache().scopes }
     }
 
     return {
@@ -264,11 +365,23 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
       channel: HUB_CONFIG_CHANNEL,
       config: current.getCache().config,
       versions: current.getCache().versions,
-      updated_at: current.getCache().updated_at
+      updated_at: current.getCache().updated_at,
+      scopes: current.getCache().scopes
     }
   })
 
-  handle('hermes:hub-config:sync-now', () => ensureService().pullEffective())
+  handle('hermes:hub-config:sync-now', async () => {
+    const effective = await ensureService().pullEffective()
+
+    // 全量拉完后尽力重放离线队列；重放失败不推翻本次拉取的结果。
+    try {
+      await replayPendingWrites()
+    } catch (error) {
+      log(`[hub-config-sync] pending replay failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+
+    return effective
+  })
 
   handle('hermes:hub-config:put-global', async payload => {
     const body = assertRecord(payload, 'put-global')
@@ -279,7 +392,7 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
       throw new HubConfigError('put-global requires a string key')
     }
 
-    return ensureService().putValue(key, value, 'global')
+    return putWithQueue(key, value, 'global')
   })
 
   handle('hermes:hub-config:put-override', async payload => {
@@ -291,7 +404,7 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
       throw new HubConfigError('put-override requires a string key')
     }
 
-    return ensureService().putValue(key, value, 'channel')
+    return putWithQueue(key, value, 'channel')
   })
 
   handle('hermes:hub-config:delete-override', async payload => {
@@ -313,6 +426,42 @@ export function registerHubConfigSyncIpc(deps: HubConfigSyncIpcDeps): HubConfigS
     }
 
     return client!.getChanges(since)
+  })
+
+  handle('hermes:hub-config:get-history', async payload => {
+    const body = assertRecord(payload, 'get-history')
+
+    if (typeof body.key !== 'string' || !body.key) {
+      throw new HubConfigError('get-history requires a key string')
+    }
+
+    if (!client) {
+      ensureService()
+    }
+
+    // 历史只读：Hub 的 config_history 是只追加的，没有删除接口；
+    // 回滚是往同一键写旧值（走正常 put 流程），不是删历史。
+    return client!.getHistory(body.key)
+  })
+
+  handle('hermes:hub-config:get-pending-writes', () => {
+    return { writes: readHubPendingWrites(pendingIo) }
+  })
+
+  handle('hermes:hub-config:replay-pending-writes', () => replayPendingWrites())
+
+  handle('hermes:hub-config:clear-pending-write', async payload => {
+    const body = assertRecord(payload, 'clear-pending-write')
+
+    if (typeof body.taskId !== 'string' || !body.taskId) {
+      throw new HubConfigError('clear-pending-write requires a taskId string')
+    }
+
+    const next = removeHubPendingWrite(readHubPendingWrites(pendingIo), body.taskId)
+
+    writeHubPendingWrites(pendingIo, next)
+
+    return { cleared: body.taskId, remaining: next.length }
   })
 
   handle('hermes:hub-config:list-secrets', async () => {

@@ -6,6 +6,7 @@ import { app, BrowserWindow, ipcMain, safeStorage } from 'electron'
 
 import { resolveDesktopHermesHome } from './data-paths'
 import { registerHubConfigSyncIpc } from './hub-config-sync-ipc'
+import { registerDualEndSwitchIpc } from './dual-end-switch-ipc'
 import { registerHubMemorySyncIpc } from './hub-memory-sync-ipc'
 import { releasePackagedWorkingDirectory } from './packaged-working-directory'
 import { readDesktopLaunchConfig } from './renderer-heap-flags'
@@ -114,6 +115,25 @@ if (args) {
   })
 
   void app.whenReady().then(() => hubConfigSync.start())
+
+  // Hermes 云/本地双端切换 §2（桌面线）：租约状态机 IPC 接线。
+  // 与 hub-config-sync 接线同款：只注册 IPC、启动状态机，逻辑全在
+  // dual-end-switch*.ts / dual-end-queue.ts。未配置 Hub 地址/token
+  // 时服务保持停用，不影响启动；首次打开默认端跟随已同步的
+  // runtime.default_mode（决定 5），切换本身不写该全局键。
+  const dualEndSwitch = registerDualEndSwitchIpc({
+    ipcMain,
+    broadcast: status => {
+      for (const window of BrowserWindow.getAllWindows()) {
+        window.webContents.send('hermes:dual-end:changed', status)
+      }
+    },
+    userDataDir: app.getPath('userData'),
+    safeStorage,
+    onLog: message => console.error(message)
+  })
+
+  void app.whenReady().then(() => dualEndSwitch.start())
 
   // Hermes 记忆互通 §3（桌面线）：Hub 记忆 IPC 接线，与配置同步共用
   // 同一份 Hub 连接（hub-config.json / hub-config-token.json）。
