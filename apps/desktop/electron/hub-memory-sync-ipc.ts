@@ -27,20 +27,20 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import type { HubConfigIpcMainLike, HubConfigSafeStorageLike } from './hub-config-sync-ipc'
+import { type HubTokenStoreIo, loadHubToken } from './hub-config-token-store'
 import {
+  emptyHubMemoryCache,
   HUB_MEMORY_CHANNEL,
+  type HubMemoryCacheIo,
   HubMemoryClient,
+  type HubMemoryEntry,
   HubMemoryError,
   HubMemorySyncService,
-  emptyHubMemoryCache,
+  type HubMemoryWriteInput,
   readHubMemoryCache,
-  validateHubMemoryInput,
-  type HubMemoryCacheIo,
-  type HubMemoryEntry,
-  type HubMemoryWriteInput
+  validateHubMemoryInput
 } from './hub-memory-sync'
-import { loadHubToken, type HubTokenStoreIo } from './hub-config-token-store'
-import type { HubConfigIpcMainLike, HubConfigSafeStorageLike } from './hub-config-sync-ipc'
 
 export interface HubMemoryStatus {
   baseUrl: string | null
@@ -137,7 +137,7 @@ export function registerHubMemorySyncIpc(deps: HubMemorySyncIpcDeps): HubMemoryS
         )
       }
 
-      return { encoding: 'safeStorage', value: safeStorage.encryptString(Buffer.from(plaintext, 'utf8')).toString('base64') }
+      return { encoding: 'safeStorage', value: safeStorage.encryptString(plaintext).toString('base64') }
     },
     decrypt: secret => {
       if (!secret || typeof secret !== 'object' || typeof (secret as { value?: unknown }).value !== 'string') {
@@ -165,6 +165,7 @@ export function registerHubMemorySyncIpc(deps: HubMemorySyncIpcDeps): HubMemoryS
     }
 
     const url = baseUrl
+
     const nextClient = new HubMemoryClient({
       baseUrl: url,
       getToken: () => loadHubToken(url, tokenIo),
@@ -232,6 +233,7 @@ export function registerHubMemorySyncIpc(deps: HubMemorySyncIpcDeps): HubMemoryS
 
   handle('hermes:hub-memory:post', async payload => {
     const body = assertRecord(payload, 'post')
+
     const input: HubMemoryWriteInput = {
       content: typeof body.content === 'string' ? body.content : '',
       kind: typeof body.kind === 'string' ? body.kind : 'idea',

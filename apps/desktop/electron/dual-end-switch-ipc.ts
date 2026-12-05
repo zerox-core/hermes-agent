@@ -52,17 +52,20 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { DualEndLeaseClient, DualEndSwitchService, resolveDeviceId, type DualEndMode, type DualEndStatus } from './dual-end-switch'
 import { DualEndQueue, type DualEndQueuedWrite } from './dual-end-queue'
-import { loadHubToken, type HubTokenStoreIo } from './hub-config-token-store'
+import { DualEndLeaseClient, type DualEndMode, type DualEndStatus, DualEndSwitchService, resolveDeviceId } from './dual-end-switch'
+import { type HubTokenStoreIo, loadHubToken } from './hub-config-token-store'
 
 export interface DualEndIpcMainLike {
-  handle: (channel: string, listener: (event: unknown, ...args: never[]) => unknown) => void
+  // 参数用 unknown[] 而非 never[]：Electron 的 ipcMain.handle 回调签名是
+  // (event, ...args: any[])，与 never[] 互不兼容，真实 ipcMain 传不进来。
+  handle: (channel: string, listener: (event: unknown, ...args: unknown[]) => unknown) => void
 }
 
 export interface DualEndSafeStorageLike {
   decryptString: (encrypted: Buffer) => string
-  encryptString: (plaintext: Buffer) => Buffer
+  // Electron 的 encryptString 吃 string，返回 Buffer（见 electron/entry.ts）。
+  encryptString: (plaintext: string) => Buffer
   isEncryptionAvailable: () => boolean
 }
 
@@ -198,7 +201,7 @@ export function registerDualEndSwitchIpc(deps: DualEndSwitchIpcDeps): DualEndSwi
         )
       }
 
-      return { encoding: 'safeStorage', value: safeStorage.encryptString(Buffer.from(plaintext, 'utf8')).toString('base64') }
+      return { encoding: 'safeStorage', value: safeStorage.encryptString(plaintext).toString('base64') }
     },
     decrypt: secret => {
       if (!secret || typeof secret !== 'object' || typeof (secret as { value?: unknown }).value !== 'string') {
@@ -230,6 +233,7 @@ export function registerDualEndSwitchIpc(deps: DualEndSwitchIpcDeps): DualEndSwi
     }
 
     const url = baseUrl
+
     const client = new DualEndLeaseClient({
       baseUrl: url,
       getToken: () => loadHubToken(url, tokenIo),
