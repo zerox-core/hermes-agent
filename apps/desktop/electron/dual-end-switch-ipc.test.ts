@@ -172,7 +172,7 @@ function setup(fake: FakeHub, options: { configured?: boolean; defaultMode?: 'lo
   }
 
   const safeStorage = {
-    encryptString: (plaintext: Buffer) => Buffer.from(`enc:${plaintext.toString('utf8')}`, 'utf8'),
+    encryptString: (plaintext: string) => Buffer.from(`enc:${plaintext}`, 'utf8'),
     decryptString: (encrypted: Buffer) => {
       const raw = encrypted.toString('utf8')
 
