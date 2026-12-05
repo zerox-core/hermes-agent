@@ -32,6 +32,7 @@ import { notify, notifyError } from '@/store/notifications'
 import { normalizeProfileKey } from '@/store/profile'
 import { repoDiscoveryPolicyFromConfig, repoDiscoveryPolicySignature, scanAndRecordRepos } from '@/store/projects'
 import { $settingsRequestProfile } from '@/store/settings-scope'
+import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
 import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { hermesConfigCacheWriter, useHermesConfigRecord } from '../hooks/use-config-record'
@@ -54,6 +55,7 @@ import {
   setConfigField,
   voiceFieldVisible
 } from './helpers'
+import { HubConfigSyncSettings } from './hub-config-sync-settings'
 import { MemoryConnect } from './memory/connect'
 import { MemoryLayersSlot } from './memory/memory-layers'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
@@ -133,6 +135,8 @@ function ConfigSettingsInner({
     refetch: refetchConfig,
     writeScope
   } = useHermesConfigRecord(scopeProfile)
+
+  const desktopReadAloud = useStore($autoSpeakReplies)
 
   // Writes land on the same cache key the query above reads (base key when
   // following the active profile, suffixed when a scope override is set).
@@ -503,6 +507,9 @@ function ConfigSettingsInner({
           />
           <QuickEntrySettings />
           <OnboardingSettings />
+          {/* Hub 配置同步（Phase 2 API + §5 设置页 UI）：连接、状态、
+              仅本端/恢复全局、409 二选一、历史回滚、离线队列。 */}
+          <HubConfigSyncSettings />
         </>
       )}
       {/* Device-local attach/preview byte cap (main-process IPC guard). Chat is
@@ -531,7 +538,18 @@ function ConfigSettingsInner({
         writeScope={writeScope}
       />
       {activeSectionId === 'voice' ? (
-        <ListRow description={c.voiceShortcutHintDesc} title={c.voiceShortcutHintTitle} />
+        <>
+          {/* Desktop's own read-aloud switch: the same preference as the composer's toggle, for
+              every window and profile. voice.auto_tts below stays the messaging/CLI setting of
+              the profile being edited (#119885). */}
+          <ToggleRow
+            checked={desktopReadAloud}
+            description={c.desktopReadAloudDesc}
+            label={c.desktopReadAloudTitle}
+            onChange={on => void setAutoSpeakReplies(on)}
+          />
+          <ListRow description={c.voiceShortcutHintDesc} title={c.voiceShortcutHintTitle} />
+        </>
       ) : null}
       {showEmptyState ? (
         <EmptyState description={c.emptyDesc} title={c.emptyTitle} />
@@ -541,7 +559,11 @@ function ConfigSettingsInner({
             <div className="scroll-mt-6 rounded-lg" id={`setting-field-${key}`} key={key}>
               {key === 'delegation.model' ? (
                 <SubagentModelGate scope={writeScope ?? scopeProfile}>
-                  <DelegationRouteRow config={config} onConfigChange={updateConfig} scope={writeScope ?? scopeProfile} />
+                  <DelegationRouteRow
+                    config={config}
+                    onConfigChange={updateConfig}
+                    scope={writeScope ?? scopeProfile}
+                  />
                 </SubagentModelGate>
               ) : (
                 <ConfigField

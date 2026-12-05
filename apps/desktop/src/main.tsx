@@ -1,5 +1,7 @@
 // Loaded by src/entry.ts once the machine's shared UI preferences hydrated.
 import './styles.css'
+// Hermes §1 layout theme (warm ivory + terracotta, .hl-* classes).
+import './app/hermes-layout/theme.css'
 // Install the loopback browser host before any store/App modules evaluate.
 // Electron preload remains authoritative when its bridge already exists.
 import './lib/browser-desktop-bridge-install'
@@ -30,6 +32,10 @@ import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router'
 
 import App from './app'
+// Hermes §1 layout: register import re-anchored here (was: right after the
+// ThemeProvider import, the same anchor §2's dual-end import uses).
+// Import order is irrelevant; the §1 register call stays in the main-window branch.
+import { registerHermesLayout } from './app/hermes-layout/register'
 import { RootErrorBoundary } from './components/error-boundary'
 import { HapticsProvider } from './components/haptics-provider'
 import { RootTooltipProvider } from './components/ui/tooltip'
@@ -42,6 +48,7 @@ import { isTransparentWindow } from './lib/transparent-windows'
 import { startUiPreferencesSync } from './lib/ui-preferences/sync'
 import { installBrowserTabTitle } from './store/browser-tab-title'
 import { ThemeProvider } from './themes/context'
+import { registerDualEndTitlebar } from './components/dual-end-titlebar'
 
 installClipboardShim()
 // Chromium serializes selection copies (Cmd+C, right-click Copy) with the
@@ -88,10 +95,21 @@ if (winParam === 'overlay') {
 } else if (winParam === 'wake') {
   void import('./app/wake-indicator/wake-indicator-root').then(({ mountWakeIndicator }) => mountWakeIndicator())
 } else {
+  // Hermes §1 layout: titleBar endpoint switch / connection status /
+  // task-center entry (main window only; overlay/quick/wake skip it).
+  // Re-anchored here (was: right after installRendererAnimationPauseState(),
+  // the same anchor §2's register call uses). Still before createRoot().render().
+  registerHermesLayout()
+
   // CSS animations do not inherit Chromium's JS-loop pause policy. Mirror the
   // main window's visibility state to :root so decorative infinite
   // animations stop producing frames when nobody can see them.
   installRendererAnimationPauseState()
+
+  // Hermes §2 dual-end switching: lease-aware local/cloud switch in the
+  // title bar (titleBar.center slot, rendered by
+  // app/shell/titlebar-controls.tsx; that file needs no edit).
+  registerDualEndTitlebar()
 
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
