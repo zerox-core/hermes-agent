@@ -1,0 +1,53 @@
+import type { DesktopTheme } from './types'
+
+export const horizonsTheme: DesktopTheme = {
+  name: 'horizons',
+  label: 'Horizons · 深空 / 林居',
+  description: 'Deep Space in dark mode, Woodland in light mode',
+  colors: {
+    background: '#f2f1e9',
+    foreground: '#243629',
+    card: '#fbfaf4',
+    cardForeground: '#243629',
+    muted: '#eaebdf',
+    mutedForeground: '#4f5d51',
+    popover: '#fbfaf4',
+    popoverForeground: '#243629',
+    primary: '#254f3c',
+    primaryForeground: '#fbfaf4',
+    secondary: '#e4e9db',
+    secondaryForeground: '#243629',
+    accent: '#dbe4d5',
+    accentForeground: '#243629',
+    border: '#c7ccbd',
+    input: '#bdc8b7',
+    ring: '#486c54',
+    destructive: '#a43129',
+    destructiveForeground: '#fff8f5',
+    sidebarBackground: '#e9e9de',
+    userBubble: '#e1e8da'
+  },
+  darkColors: {
+    background: '#10121a',
+    foreground: '#f5f3f0',
+    card: '#1b1e29',
+    cardForeground: '#f5f3f0',
+    muted: '#212532',
+    mutedForeground: '#b5bac9',
+    popover: '#222635',
+    popoverForeground: '#f5f3f0',
+    primary: '#b5d2fa',
+    primaryForeground: '#172238',
+    secondary: '#272d40',
+    secondaryForeground: '#f5f3f0',
+    accent: '#30394e',
+    accentForeground: '#e8f0ff',
+    border: '#3a3e50',
+    input: '#535b71',
+    ring: '#93b8ef',
+    destructive: '#ef8b89',
+    destructiveForeground: '#361414',
+    sidebarBackground: '#151722',
+    userBubble: '#253047'
+  }
+}

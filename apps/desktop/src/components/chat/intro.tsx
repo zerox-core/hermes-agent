@@ -176,7 +176,10 @@ export function Intro({ personality, seed }: IntroProps) {
       data-slot="aui_intro"
     >
       <div className="w-full min-w-0">
-        <Wordmark className="mb-1" text={WORDMARK} />
+        <div className="standard-intro-mark">
+          <Wordmark className="mb-1" text={WORDMARK} />
+        </div>
+        <h1 className="horizons-intro-mark">Hermes</h1>
 
         <p className="m-0 text-center leading-normal tracking-tight">{body}</p>
       </div>

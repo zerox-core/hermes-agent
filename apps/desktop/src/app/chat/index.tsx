@@ -790,6 +790,7 @@ const ChatViewContent = memo(function ChatViewContent({
         <div
           className="relative min-h-0 max-w-full flex-1 overflow-hidden bg-(--ui-chat-surface-background) contain-[layout_paint]"
           data-intro-holding={introHoldsThread ? '' : undefined}
+          data-scenic-draft={showIntro && !setupChat && !guideStarted ? '' : undefined}
           data-slot="composer-bounds"
           {...dropHandlers}
         >

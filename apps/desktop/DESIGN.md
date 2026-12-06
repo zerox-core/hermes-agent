@@ -46,7 +46,12 @@ one-off at the call site.
 ## Information architecture
 
 - **Chat is the home surface.** The transcript and composer stay primary; tools,
-  previews, files, review, and terminal complement the conversation.
+  previews, files, review, and terminal complement the conversation. The optional
+  Horizons theme adds a decorative scene only to a fresh draft. It never changes
+  the pane layout or the composer, and its motion respects reduced motion.
+  Scene credits: [Cosmic Cliffs](https://science.nasa.gov/asset/webb/cosmic-cliffs-in-the-carina-nebula-nircam-image/)
+  (NASA, ESA, CSA, STScI) and [Photo of Forest During Daytime](https://www.pexels.com/photo/photo-of-forest-during-daytime-3222686/)
+  (Tim Mossholder / Pexels).
 - **Pages are durable destinations.** Chat, Skills, Messaging, and Artifacts
   remain in shell chrome. Do not hide a distinct product noun inside an
   unrelated page.

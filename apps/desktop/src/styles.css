@@ -2006,6 +2006,109 @@ body.guest-pointer-lock :is(webview, iframe) {
   line-height: 1.45;
 }
 
+/* Horizons uses the real draft surface, so the sidebar, workspace panes and
+   composer stay in their normal layout. The photographs never intercept input. */
+.horizons-intro-mark {
+  display: none;
+}
+
+:root[data-hermes-theme='horizons'] [data-scenic-draft] {
+  --horizons-ground: var(--theme-background-seed);
+  --horizons-scrim: 83%;
+}
+
+:root[data-hermes-theme='horizons'][data-hermes-mode='dark'] [data-scenic-draft] {
+  --horizons-scrim: 76%;
+}
+
+:root[data-hermes-theme='horizons'] [data-scenic-draft]::before,
+:root[data-hermes-theme='horizons'] [data-scenic-draft]::after {
+  position: absolute;
+  inset: 0;
+  content: '';
+  pointer-events: none;
+  background-image: linear-gradient(
+      90deg,
+      var(--horizons-ground) 2%,
+      color-mix(in srgb, var(--horizons-ground) var(--horizons-scrim), transparent) 58%,
+      color-mix(in srgb, var(--horizons-ground) 24%, transparent)
+    ),
+    linear-gradient(0deg, var(--horizons-ground) 2%, transparent 72%), var(--horizons-photo);
+  background-position: center, center, var(--horizons-position);
+  background-size: cover;
+  opacity: 0;
+  transition: opacity 650ms ease;
+}
+
+:root[data-hermes-theme='horizons'] [data-scenic-draft]::before {
+  --horizons-photo: url('/ds-assets/horizons-grove.webp');
+  --horizons-position: center 38%;
+}
+
+:root[data-hermes-theme='horizons'] [data-scenic-draft]::after {
+  --horizons-photo: url('/ds-assets/horizons-space.webp');
+  --horizons-position: center 42%;
+  z-index: 0;
+}
+
+:root[data-hermes-theme='horizons'][data-hermes-mode='light'] [data-scenic-draft]::before,
+:root[data-hermes-theme='horizons'][data-hermes-mode='dark'] [data-scenic-draft]::after {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-hermes-theme='horizons'][data-hermes-mode='light'] [data-scenic-draft]::before,
+  :root[data-hermes-theme='horizons'][data-hermes-mode='dark'] [data-scenic-draft]::after {
+    animation: horizons-drift 24s ease-in-out infinite alternate;
+  }
+}
+
+:root[data-hermes-theme='horizons'] [data-scenic-draft] [data-slot='thread'] {
+  z-index: 1;
+}
+
+:root[data-hermes-theme='horizons'] [data-scenic-draft] .standard-intro-mark {
+  display: none;
+}
+
+:root[data-hermes-theme='horizons'] [data-scenic-draft] .horizons-intro-mark {
+  display: block;
+  margin: 0 0 0.75rem;
+  color: var(--ui-text-primary);
+  font: 500 3.75rem/1.05 Georgia, 'Songti SC', 'SimSun', serif;
+  letter-spacing: 0;
+  animation: horizons-intro-in 480ms ease-out both;
+}
+
+:root[data-hermes-theme='horizons'] [data-scenic-draft] [data-slot='aui_intro'] p:last-child {
+  color: var(--ui-text-secondary);
+}
+
+@media (max-width: 640px) {
+  :root[data-hermes-theme='horizons'] [data-scenic-draft] .horizons-intro-mark {
+    font-size: 2.5rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-hermes-theme='horizons'] [data-scenic-draft]::before,
+  :root[data-hermes-theme='horizons'] [data-scenic-draft]::after,
+  :root[data-hermes-theme='horizons'] [data-scenic-draft] .horizons-intro-mark {
+    animation: none;
+    transition: none;
+  }
+}
+
+@keyframes horizons-drift {
+  from { transform: scale(1.01); }
+  to { transform: scale(1.055) translate3d(-0.5%, 0.3%, 0); }
+}
+
+@keyframes horizons-intro-in {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
 .fit-text {
   --fit-captured-length: initial;
   --fit-support-sentinel: var(--fit-captured-length, 9999px);
