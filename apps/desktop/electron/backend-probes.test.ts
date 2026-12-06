@@ -163,18 +163,28 @@ test.skipIf(process.platform === 'win32')(
   }
 )
 
-test('default probe timeout is 15s (not the old 5s death-loop value)', () => {
-  assert.equal(DEFAULT_PROBE_TIMEOUT_MS, 15_000)
-  // Module constant uses process.env at load time; with no override it
-  // matches the default (tests run without HERMES_PROBE_TIMEOUT_MS).
-  assert.equal(PROBE_TIMEOUT_MS, DEFAULT_PROBE_TIMEOUT_MS)
+test('Windows cold launches get 60s without lengthening probes on other hosts', () => {
+  assert.equal(resolveProbeTimeoutMs({}, 'win32'), 60_000)
+  assert.equal(resolveProbeTimeoutMs({}, 'linux'), 15_000)
+  assert.equal(resolveProbeTimeoutMs({}, 'darwin'), 15_000)
+  assert.equal(PROBE_TIMEOUT_MS, resolveProbeTimeoutMs())
 })
 
 test('resolveProbeTimeoutMs honours HERMES_PROBE_TIMEOUT_MS', () => {
-  assert.equal(resolveProbeTimeoutMs({}), DEFAULT_PROBE_TIMEOUT_MS)
+  assert.equal(resolveProbeTimeoutMs({}, 'linux'), DEFAULT_PROBE_TIMEOUT_MS)
   assert.equal(resolveProbeTimeoutMs({ HERMES_PROBE_TIMEOUT_MS: '30000' }), 30_000)
-  assert.equal(resolveProbeTimeoutMs({ HERMES_PROBE_TIMEOUT_MS: '0' }), DEFAULT_PROBE_TIMEOUT_MS)
-  assert.equal(resolveProbeTimeoutMs({ HERMES_PROBE_TIMEOUT_MS: 'nope' }), DEFAULT_PROBE_TIMEOUT_MS)
+  assert.equal(resolveProbeTimeoutMs({ HERMES_PROBE_TIMEOUT_MS: '0' }, 'win32'), 60_000)
+  assert.equal(resolveProbeTimeoutMs({ HERMES_PROBE_TIMEOUT_MS: 'nope' }, 'linux'), DEFAULT_PROBE_TIMEOUT_MS)
   // Cap runaway values
   assert.equal(resolveProbeTimeoutMs({ HERMES_PROBE_TIMEOUT_MS: '999999' }), 120_000)
+})
+
+test('launcher diagnostics distinguish a timeout from a nonzero exit and a spawn error', async () => {
+  const options = { stdio: 'ignore' as const, timeout: 1_000, windowsHide: true }
+  await assert.rejects(execProbe(NODE_BIN, ['-e', 'process.exit(7)'], options), /exit code 7/)
+  await assert.rejects(execProbe(`${NODE_BIN}.missing`, [], options), /ENOENT/)
+  await assert.rejects(
+    execProbe(NODE_BIN, ['-e', 'setInterval(() => {}, 1000)'], { ...options, timeout: 100 }),
+    /timed out after 100ms per attempt \(retried once\)/
+  )
 })

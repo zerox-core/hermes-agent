@@ -29,6 +29,7 @@ export function resolveVenvDir(updateRoot: string): string {
   return path.join(updateRoot, 'venv')
 }
 
+import { resolveProbeTimeoutMs } from './backend-probes'
 import { platformDefaultHermesHome } from './data-paths'
 import { hiddenWindowsChildOptions } from './windows-child-options'
 
@@ -140,12 +141,12 @@ function userBinLaunchers(isWindows: boolean, hermesHome: string, extraDirs: str
  * published. Return the install directory that launcher reports, when it is a
  * Hermes source tree; the caller still resolves and probes it by root.
  */
-export function userLauncherInstallRoot(
+export async function userLauncherInstallRoot(
   isWindows: boolean = process.platform === 'win32',
   hermesHome: string = process.env.HERMES_HOME ?? ''
-): { launcher: string; root: string } | null {
+): Promise<{ launcher: string; root: string } | null> {
   for (const launcher of userBinLaunchers(isWindows, hermesHome)) {
-    const root: string | null = launcherInstallDirectory(launcher)
+    const root: string | null = await launcherInstallDirectoryAsync(launcher)
 
     if (root && existsSync(path.join(root, 'hermes_cli', 'main.py'))) {
       return { launcher, root }
@@ -189,6 +190,7 @@ export function launcherInstallRoot(launcher: string): Promise<string | undefine
   const cached = launcherInstallRoots.get(launcher)
 
   if (cached) {return cached}
+
   const flight = launcherInstallDirectoryAsync(launcher).then(root => {
     if (root === null) {
       launcherInstallRoots.delete(launcher)
@@ -261,7 +263,7 @@ function launcherInstallDirectoryAsync(launcher: string, root?: string): Promise
 
   return new Promise(resolve => {
     try {
-      execFile(probe.command, probe.args, { ...probe.options, encoding: 'utf8' } as ExecFileOptions, (error, stdout) => {
+      execFile(probe.command, probe.args, { ...probe.options, timeout: resolveProbeTimeoutMs(), encoding: 'utf8' } as ExecFileOptions, (error, stdout) => {
         try {
           resolve(error ? null : reportedInstallDirectory(String(stdout)))
         } catch {

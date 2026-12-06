@@ -7,22 +7,27 @@ import { windowsShellCommand } from './windows-child-options'
 
 /** Default probe budget. 5s false-negativeed healthy Windows cold starts (#61764). */
 const DEFAULT_PROBE_TIMEOUT_MS = 15_000
+const WINDOWS_PROBE_TIMEOUT_MS = 60_000
 
 /**
  * Resolve the backend probe timeout (ms).
  * Honours HERMES_PROBE_TIMEOUT_MS when it parses as a positive integer.
  */
-function resolveProbeTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+function resolveProbeTimeoutMs(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): number {
+  const fallback = platform === 'win32' ? WINDOWS_PROBE_TIMEOUT_MS : DEFAULT_PROBE_TIMEOUT_MS
   const raw = env.HERMES_PROBE_TIMEOUT_MS
 
   if (raw == null || raw === '') {
-    return DEFAULT_PROBE_TIMEOUT_MS
+    return fallback
   }
 
   const n = Number.parseInt(String(raw), 10)
 
   if (!Number.isFinite(n) || n <= 0) {
-    return DEFAULT_PROBE_TIMEOUT_MS
+    return fallback
   }
 
   // Clamp absurd values (ms) so a typo can't hang startup forever.
@@ -31,28 +36,7 @@ function resolveProbeTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
 
 const PROBE_TIMEOUT_MS = resolveProbeTimeoutMs()
 
-function isTimeoutError(err: unknown): boolean {
-  if (!err || typeof err !== 'object') {
-    return false
-  }
-
-  const e = err as { code?: string; killed?: boolean; signal?: string }
-
-  if (e.killed === true) {
-    return true
-  }
-
-  if (e.code === 'ETIMEDOUT') {
-    return true
-  }
-
-  // Node marks timed-out execFileSync with SIGTERM on some platforms.
-  if (e.signal === 'SIGTERM') {
-    return true
-  }
-
-  return false
-}
+class ProbeTimeoutError extends Error {}
 
 /**
  * Run without blocking the event loop; on timeout only, retry once before failing.
@@ -76,29 +60,30 @@ async function execProbe(
       child.once('error', reject)
       child.once('close', (code, signal) => {
         // A timed-out probe may handle SIGTERM and exit zero; it is still a timeout.
-        if (code === 0 && !child.killed) {
+        if (child.killed) {
+          reject(new ProbeTimeoutError())
+        } else if (code === 0) {
           resolve()
         } else {
-          reject(
-            Object.assign(new Error(`Runtime probe failed: ${command} (${signal || code})`), {
-              code,
-              signal,
-              killed: child.killed
-            })
-          )
+          reject(new Error(signal ? `terminated by ${signal}` : `exit code ${code}`))
         }
       })
     })
 
-  try {
-    await run()
-  } catch (err) {
-    if (!isTimeoutError(err)) {
-      throw err
-    }
+  for (const retry of [false, true]) {
+    try {
+      await run()
 
-    // One cold-cache / AV miss should not force hermes-setup --update (#61764).
-    await run()
+      return
+    } catch (error) {
+      if (!(error instanceof ProbeTimeoutError)) {
+        throw error
+      }
+
+      if (retry) {
+        throw new ProbeTimeoutError(`timed out after ${options.timeout}ms per attempt (retried once)`)
+      }
+    }
   }
 }
 
@@ -163,7 +148,7 @@ function shouldTrustHermesOverride(hermesOverride?: string) {
   return typeof hermesOverride === 'string' && hermesOverride.trim().length > 0
 }
 
-async function verifyHermesCli(hermesCommand: string, opts?: { shell?: boolean }) {
+async function verifyHermesCli(hermesCommand: string, opts?: { shell?: boolean; log?: (message: string) => void }) {
   if (!hermesCommand) {
     return false
   }
@@ -177,7 +162,9 @@ async function verifyHermesCli(hermesCommand: string, opts?: { shell?: boolean }
     })
 
     return true
-  } catch {
+  } catch (error) {
+    opts?.log?.(`[boot] ${hermesCommand} --version probe failed: ${String(error)}`)
+
     return false
   }
 }
@@ -186,7 +173,6 @@ export {
   canImportHermesCli,
   DEFAULT_PROBE_TIMEOUT_MS,
   execProbe,
-  isTimeoutError,
   PROBE_TIMEOUT_MS,
   resolveProbeTimeoutMs,
   shouldTrustHermesOverride,

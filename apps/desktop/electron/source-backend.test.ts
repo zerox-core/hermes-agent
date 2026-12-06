@@ -234,3 +234,24 @@ test('Windows console selection uses only the selected interpreter directory', (
     fs.rmSync(temp, { recursive: true, force: true })
   }
 })
+
+test.skipIf(process.platform !== 'win32')('Windows startup reports a staged launcher exit code', async () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'source-probe-'))
+  const launcher = path.join(temp, '.hermes', 'bin', 'hermes.cmd')
+  const logs: string[] = []
+
+  try {
+    fs.mkdirSync(path.dirname(launcher), { recursive: true })
+    fs.mkdirSync(path.join(temp, 'hermes_cli'))
+    fs.writeFileSync(path.join(temp, 'hermes_cli', 'main.py'), '')
+    fs.writeFileSync(launcher, '@echo off\r\nexit /b 17\r\n')
+
+    const backend = await resolveSourceInstallationBackend(temp, [], { log: line => logs.push(line) })
+    assert.equal(backend, null)
+    assert.equal(logs.length, 1)
+    assert.ok(logs[0].includes(launcher))
+    assert.match(logs[0], /--version probe failed.*exit code 17/)
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+})

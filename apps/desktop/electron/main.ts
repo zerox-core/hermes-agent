@@ -586,6 +586,7 @@ import { createSshProbeConnection, pickLocalPort, redactSecrets, SshConnection }
 import { createSshIsolatedKeepaliveRegistry } from './ssh-isolated-keepalive'
 import { managedSshConfig, resolveSharedSshProfileBackend, sharedSshProfiles } from './ssh-shared-profile-backend'
 import { createSshTeardownTracker } from './ssh-teardown'
+import { appendStartupLog } from './startup-log'
 import { createStreamThrottle } from './stream-throttle'
 import { registerStreamWorkClock } from './stream-work-clock'
 import { installSystemCaTrust } from './system-ca'
@@ -734,6 +735,19 @@ import { isPackagedInstallPath as isPackagedInstallPathUnderRoots } from './work
 import { readWslWindowsClipboardImage } from './wsl-clipboard-image'
 import { resolvePickerDefaultPath, setActiveGatewayProfile, setWslBridgeProfileState } from './wsl-path-bridge'
 
+const HERMES_HOME: string = resolveMainHermesHome(app.getPath('home'))
+const DESKTOP_LOG_PATH = path.join(HERMES_HOME, 'logs', 'desktop.log')
+
+function logStartup(message: string): void {
+  appendStartupLog(DESKTOP_LOG_PATH, `[startup pid=${process.pid}] ${message}`)
+}
+
+function logStartupException(error: Error): void {
+  logStartup(`Uncaught exception: ${error.stack ?? error.message}`)
+}
+
+process.on('uncaughtExceptionMonitor', logStartupException)
+
 const IDENTITY_APP_NAME: string | null = applyDesktopIdentity(app)
 const USER_DATA_OVERRIDE: string | undefined = process.env.HERMES_DESKTOP_USER_DATA_DIR
 
@@ -758,7 +772,7 @@ function acquireSingleInstanceLock(): boolean {
   const stalePid = removeStaleSingletonLock(app.getPath('userData'))
 
   if (stalePid !== null) {
-    console.error(`[hermes] removed stale SingletonLock (owner ${stalePid} dead); retrying launch`)
+    logStartup(`Removed stale SingletonLock (owner PID ${stalePid}); retrying launch`)
 
     return app.requestSingleInstanceLock()
   }
@@ -770,7 +784,7 @@ const isPrimaryInstance: boolean = acquireSingleInstanceLock()
 const relauncher = createAppRelauncher(app)
 
 if (!isPrimaryInstance) {
-  console.error('[hermes] another Hermes Desktop instance holds the single-instance lock; exiting')
+  logStartup(`Electron declined the single-instance lock for ${app.getPath('userData')}; exiting (check for an existing or unresponsive Hermes Desktop instance)`)
   app.exit(0)
 }
 
@@ -1128,15 +1142,15 @@ if (IS_WINDOWS || process.platform === 'linux') {
       void 0
     }
 
-    console.warn(
-      `[hermes] GPU child died with the sandbox signature (exit=${details?.exitCode}); relaunching once with --no-sandbox (#38216)`
+    logStartup(
+      `GPU child died with the sandbox signature (exit=${details?.exitCode}); relaunching once with --no-sandbox (#38216)`
     )
 
     try {
       relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
       void exitAfterBackendShutdown(0)
     } catch (error) {
-      console.error(`[hermes] --no-sandbox relaunch failed: ${error?.message || error}`)
+      logStartup(`--no-sandbox relaunch failed: ${error?.message || error}`)
     }
   }
 
@@ -1188,7 +1202,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
         relaunchApp(relauncher, { args: buildNoSandboxRelaunchArgs(process.argv.slice(1)) })
         void exitAfterBackendShutdown(0)
       } catch (error) {
-        console.error(`[hermes] --no-sandbox relaunch failed: ${error?.message || error}`)
+        logStartup(`--no-sandbox relaunch failed: ${error?.message || error}`)
       }
 
       return
@@ -1215,7 +1229,7 @@ if (IS_WINDOWS || process.platform === 'linux') {
         relaunchApp(relauncher, { args: buildDisableGpuRelaunchArgs(process.argv.slice(1)) })
         void exitAfterBackendShutdown(0)
       } catch (error) {
-        console.error(`[hermes] --disable-gpu relaunch failed: ${error?.message || error}`)
+        logStartup(`--disable-gpu relaunch failed: ${error?.message || error}`)
       }
     }
   })
@@ -1259,8 +1273,6 @@ if (INSTALL_STAMP) {
 }
 
 const DESKTOP_PROFILE_CONFIG_PATH: string = path.join(app.getPath('userData'), 'active-profile.json')
-
-const HERMES_HOME: string = resolveMainHermesHome(app.getPath('home'))
 
 // #77311: `desktop.electron_flags` and the renderer heap ceiling
 // (`desktop.renderer_max_old_space_mb`) used to reach Chromium only through
@@ -1351,7 +1363,6 @@ const DEFAULT_UPDATE_BRANCH = 'main'
 // desktop.log lives under HERMES_HOME/logs/ so it sits next to agent.log,
 // errors.log, gateway.log produced by hermes_logging.setup_logging — one log
 // directory per user, regardless of which UI surface produced the line.
-const DESKTOP_LOG_PATH = path.join(HERMES_HOME, 'logs', 'desktop.log')
 const DESKTOP_LOG_FLUSH_MS = 120
 const DESKTOP_LOG_BUFFER_MAX_CHARS = 64 * 1024
 // Bound desktop.log on disk. It is an append-only forensic log, so a boot loop
@@ -4524,7 +4535,7 @@ function readBootstrapMarker() {
 // ever having written the bootstrap marker -- so we must be able to recognise
 // "already installed" off the filesystem alone, not just the marker.
 async function isSourceRuntimeUsable(root: string): Promise<boolean> {
-  return (await resolveSourceInstallationBackend(root, [], { hermesHome: HERMES_HOME })) !== null
+  return (await resolveSourceInstallationBackend(root, [], { hermesHome: HERMES_HOME, log: rememberLog })) !== null
 }
 
 function activeRuntimeState(backend: SourceBackend | null): ActiveRuntimeState {
@@ -4910,7 +4921,7 @@ async function resolveHermesBackend(backendArgs: string[]): Promise<ResolvedHerm
 
         if (
           shouldTrustHermesOverride(hermesOverride) ||
-          (await verifyHermesCli(hermesCommand, { shell: shellForProbe }))
+          (await verifyHermesCli(hermesCommand, { shell: shellForProbe, log: rememberLog }))
         ) {
           return {
             label: `existing Hermes CLI at ${hermesCommand}`,
@@ -4941,7 +4952,7 @@ async function resolveHermesBackend(backendArgs: string[]): Promise<ResolvedHerm
   //    bootstrap when the runtime itself is unusable.
   //    HERMES_DESKTOP_IGNORE_EXISTING=1 skips this rung (see backend-resolution).
   const activeBackend: SourceBackend | null = await installedRuntimeGate.resolve(ACTIVE_HERMES_ROOT, () =>
-    resolveSourceInstallationBackend(ACTIVE_HERMES_ROOT, backendArgs, { hermesHome: HERMES_HOME })
+    resolveSourceInstallationBackend(ACTIVE_HERMES_ROOT, backendArgs, { hermesHome: HERMES_HOME, log: rememberLog })
   )
 
   const activeRuntime: ActiveRuntimeState = activeRuntimeState(activeBackend)
@@ -4964,11 +4975,11 @@ async function resolveHermesBackend(backendArgs: string[]): Promise<ResolvedHerm
     //    fixed user-bin location: a Finder/Dock launch inherits a PATH without
     //    ~/.local/bin. The reported root is then resolved and probed like any
     //    installed runtime; HERMES_DESKTOP_IGNORE_EXISTING=1 skips it too.
-    const userInstall: ReturnType<typeof userLauncherInstallRoot> = userLauncherInstallRoot(IS_WINDOWS, HERMES_HOME)
+    const userInstall = await userLauncherInstallRoot(IS_WINDOWS, HERMES_HOME)
 
     if (userInstall) {
       const userBackend: SourceBackend | null = await installedRuntimeGate.resolve(userInstall.root, () =>
-        resolveSourceInstallationBackend(userInstall.root, backendArgs, { hermesHome: HERMES_HOME })
+        resolveSourceInstallationBackend(userInstall.root, backendArgs, { hermesHome: HERMES_HOME, log: rememberLog })
       )
 
       if (userBackend) {
@@ -17443,6 +17454,7 @@ if (!isPrimaryInstance) {
   // reapOrphans() SIGTERMs the running instance's live backend (#87295).
   // app.exit() terminates immediately, before `ready`, so a second launch
   // routes into the running window and never touches backend machinery.
+  logStartup(`Electron declined the single-instance lock for ${app.getPath('userData')}; exiting before ready`)
   app.exit(0)
 } else {
   // Cold-start --profile must win over the stored preference before
@@ -17655,6 +17667,11 @@ app.whenReady().then(() => {
       activateWindow(mainWindow)
     }
   })
+
+  process.off('uncaughtExceptionMonitor', logStartupException)
+}).catch((error: unknown) => {
+  logStartup(`Ready initialization failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)
+  app.exit(1)
 })
 
 // Seed Chromium's spellchecker with the system locale (falling back to en-US).

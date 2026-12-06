@@ -2,8 +2,8 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 
 import { buildDesktopBackendEnv } from './backend-env'
-import { execProbe, PROBE_TIMEOUT_MS } from './backend-probes'
-import { resolveInstallationLauncher } from './updater-process'
+import { execProbe, resolveProbeTimeoutMs } from './backend-probes'
+import { resolveInstallationLauncherAsync } from './updater-process'
 
 export interface SourceBackend {
   kind: 'command' | 'python'
@@ -26,14 +26,14 @@ interface SourceOptions {
 export async function resolveSourceInstallationBackend(
   root: string,
   args: string[],
-  options: SourceOptions & { hermesHome?: string } = {}
+  options: SourceOptions & { hermesHome?: string; log?: (message: string) => void } = {}
 ): Promise<SourceBackend | null> {
   if (!existsSync(path.join(root, 'hermes_cli', 'main.py'))) {
     return null
   }
 
   const isWindows: boolean = options.isWindows ?? process.platform === 'win32'
-  const launcher: string | null = resolveInstallationLauncher(root, isWindows, options.hermesHome)
+  const launcher: string | null = await resolveInstallationLauncherAsync(root, isWindows, options.hermesHome)
 
   if (!launcher) {
     return null
@@ -49,10 +49,12 @@ export async function resolveSourceInstallationBackend(
       env: { ...process.env, ...options.env, ...env },
       shell,
       stdio: 'ignore',
-      timeout: PROBE_TIMEOUT_MS,
+      timeout: resolveProbeTimeoutMs({ ...process.env, ...options.env }, isWindows ? 'win32' : process.platform),
       windowsHide: true
     })
-  } catch {
+  } catch (error) {
+    options.log?.(`[boot] ${launcher} --version probe failed (source root ${root}): ${String(error)}`)
+
     return null
   }
 

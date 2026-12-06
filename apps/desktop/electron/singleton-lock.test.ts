@@ -87,3 +87,16 @@ test('removeStaleSingletonLock unlinks only a provably-dead owner', () => {
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('Windows leaves a lock artifact to Electron rather than applying Linux recovery', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-windows-lock-'))
+  const lockPath = path.join(root, 'SingletonLock')
+
+  try {
+    fs.writeFileSync(lockPath, 'sentinel')
+    assert.equal(removeStaleSingletonLock(root, { platform: 'win32' }), null)
+    assert.equal(fs.readFileSync(lockPath, 'utf8'), 'sentinel')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

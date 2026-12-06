@@ -49,7 +49,7 @@ test.skipIf(process.platform === 'win32')(
       vi.stubEnv('HOME', home)
       vi.stubEnv('PATH', '/usr/bin:/bin:/usr/sbin:/sbin')
 
-      const found = userLauncherInstallRoot(false, path.join(home, '.hermes'))
+      const found = await userLauncherInstallRoot(false, path.join(home, '.hermes'))
       assert.deepEqual(found, { launcher, root })
 
       const backend = await resolveSourceInstallationBackend(root, ['serve'], {
@@ -66,7 +66,7 @@ test.skipIf(process.platform === 'win32')(
   }
 )
 
-test('a user-bin launcher is ignored when it reports no Hermes source tree', (): void => {
+test('a user-bin launcher is ignored when it reports no Hermes source tree', async (): Promise<void> => {
   const base: string = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'user-launcher-')))
 
   try {
@@ -79,10 +79,10 @@ test('a user-bin launcher is ignored when it reports no Hermes source tree', ():
     vi.stubEnv('USERPROFILE', home)
     vi.stubEnv('LOCALAPPDATA', path.join(home, 'AppData', 'Local'))
 
-    assert.equal(userLauncherInstallRoot(process.platform === 'win32', hermesHome), null)
+    assert.equal(await userLauncherInstallRoot(process.platform === 'win32', hermesHome), null)
 
     sourceTree(notSource)
-    assert.equal(userLauncherInstallRoot(process.platform === 'win32', hermesHome)?.root, notSource)
+    assert.equal((await userLauncherInstallRoot(process.platform === 'win32', hermesHome))?.root, notSource)
   } finally {
     fs.rmSync(base, { recursive: true, force: true })
   }
