@@ -98,6 +98,7 @@ export class LocalTokenUsageSource implements TokenUsageSource {
         ? localStorage
         : (() => {
             const mem = new Map<string, string>()
+
             return {
               getItem: (key: string) => mem.get(key) ?? null,
               setItem: (key: string, value: string) => {
@@ -154,11 +155,13 @@ export class LocalTokenUsageSource implements TokenUsageSource {
     const key = toLocalDateString(at)
     const stored = this.read()
     const prev = stored[key] ?? {}
+
     const next = {
       cached: (prev.cached ?? 0) + (turn.cached ?? 0),
       input: (prev.input ?? 0) + turn.input,
       output: (prev.output ?? 0) + (turn.output ?? 0)
     }
+
     stored[key] = next
     this.cache = stored
 
@@ -199,11 +202,13 @@ export class LocalTokenUsageSource implements TokenUsageSource {
 export class HubTokenUsageSource implements TokenUsageSource {
   readonly sourceLabel = `Hub 用量口径待接（需要 ${HUB_USAGE_ENDPOINT_SPEC}）`
 
-  getDay(): UsageDay | null {
+  // 参数与 TokenUsageSource 契约一致：调用方按签名传日期/天数。Hub 侧还没有
+  // 用量端点，这里恒返回空——但签名不能省，否则不满足接口（tsc 会报参数个数不符）。
+  getDay(_date: string): UsageDay | null {
     return null
   }
 
-  getRecentDays(): UsageDay[] {
+  getRecentDays(_days: number): UsageDay[] {
     return []
   }
 }

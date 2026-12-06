@@ -6,10 +6,11 @@
 // 本组件是纯呈现层：数据（分组）由调用方用 session-state.ts 的
 // groupSessionsByProject() 算好传进来；激活/加载/挂起走 layout-store。
 
+import { useStore } from '@nanostores/react'
+
 import { $activeSessionId, $loadingSessionIds, activateSession, toggleProjectCollapsed } from './layout-store'
 import { progressRingOffset } from './session-state'
 import type { LayoutSession, ProjectGroup, SessionState } from './types'
-import { useStore } from '@nanostores/react'
 
 export function StatusIcon({ progress, state }: { progress: number | null; state: SessionState }) {
   if (state === 'running') {
@@ -76,12 +77,16 @@ function stateSub(session: LayoutSession): string {
       return session.progress === null
         ? '运行中'
         : `运行中 · ${Math.round(session.progress * 100)}%`
+
     case 'waiting':
       return '等待审批'
+
     case 'paused':
       return '已暂停'
+
     case 'suspended':
       return '点开加载'
+
     default:
       return session.channel ?? ''
   }
@@ -118,8 +123,9 @@ export function SessionSidebar({ groups, onNewSession, onSelectSession, todaySum
       </button>
 
       <nav aria-label="按项目分组的会话" className="hl-projects">
+        {groups.length === 0 && <p className="hl-empty-groups">暂无历史会话</p>}
         {groups.map(group => (
-          <div key={group.name} className="hl-proj" data-collapsed={group.collapsed}>
+          <div className="hl-proj" data-collapsed={group.collapsed} key={group.name}>
             <button
               aria-expanded={!group.collapsed}
               className="hl-proj-head"
@@ -141,11 +147,11 @@ export function SessionSidebar({ groups, onNewSession, onSelectSession, todaySum
 
                 return (
                   <button
-                    key={session.id}
                     className="hl-sess"
                     data-active={active}
                     data-loading={loading}
                     data-state={session.state}
+                    key={session.id}
                     onClick={() => {
                       activateSession({ sessionId: session.id })
                       onSelectSession(session)

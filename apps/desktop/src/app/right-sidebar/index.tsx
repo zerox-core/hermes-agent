@@ -25,11 +25,12 @@ import { useProjectTree } from './files/use-project-tree'
 import { $rightSidebarMode, setRightSidebarMode } from './store'
 
 interface RightSidebarPaneProps {
+  embedded?: boolean
   onActivateFile: (path: string) => void
   onActivateFolder: (path: string) => void
 }
 
-export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSidebarPaneProps) {
+export function RightSidebarPane({ embedded = false, onActivateFile, onActivateFolder }: RightSidebarPaneProps) {
   const { t } = useI18n()
   const r = t.rightSidebar
   const panesFlipped = useStore($panesFlipped)
@@ -92,6 +93,33 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
     } catch (error) {
       notifyError(error, r.previewUnavailable)
     }
+  }
+
+  if (embedded) {
+    return (
+      <div aria-label={r.aria} className="flex h-full min-h-0 w-full flex-col overflow-hidden text-(--ui-text-tertiary)">
+        <FilesystemTab
+          canCollapse={canCollapse}
+          collapseNonce={collapseNonce}
+          cwd={effectiveCwd}
+          cwdName={cwdName}
+          data={data}
+          error={rootError}
+          hasWorkspace={hasWorkspace}
+          loading={rootLoading}
+          onActivateFile={onActivateFile}
+          onActivateFolder={onActivateFolder}
+          onCollapseAll={collapseAll}
+          onLoadChildren={loadChildren}
+          onNodeOpenChange={setNodeOpen}
+          onPreviewFile={previewFile}
+          onRefresh={handleRefresh}
+          onToggleShowIgnored={() => setShowIgnored(!showIgnored)}
+          openState={openState}
+          showIgnored={showIgnored}
+        />
+      </div>
+    )
   }
 
   return (

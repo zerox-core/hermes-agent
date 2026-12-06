@@ -54,7 +54,8 @@ export function CommandPaletteEntry() {
         <circle cx="11" cy="11" r="7" />
         <path d="M20 20l-3.5-3.5" strokeLinecap="round" />
       </svg>
-      <span>⌘K 全部功能</span>
+      <span>全部功能</span>
+      <kbd className="hl-kbd">⌘K</kbd>
     </button>
   )
 }

@@ -21,7 +21,6 @@ import { $freshDraftReady, $gatewayState } from '@/store/session'
 
 import { ChatView } from '../chat'
 import { ChatSidebar } from '../chat/sidebar'
-import { HermesLayoutWorkspace } from '../hermes-layout/workspace-mount'
 import { TerminalPaneChrome } from '../right-sidebar/terminal/chrome'
 import { contributedRoutes, NEW_CHAT_ROUTE, ROUTES_AREA, sessionRoute } from '../routes'
 import { useStatusSnapshot } from '../shell/hooks/use-status-snapshot'
@@ -161,21 +160,17 @@ export const ChatRoutesSurface = memo(function ChatRoutesSurface({
 
   const chatActions = useMemo(() => latestChatActions(actions), [actions])
 
-  // Hermes §1 收尾：把上游聊天包进 HermesLayoutShell（壳只做布局，
-  // 不接管 transcript/路由；上游侧栏与右栏仍在，见 workspace-mount.tsx）。
   const chatView = (
-    <HermesLayoutWorkspace>
-      <ChatView
-        gateway={gateway}
-        maxVoiceRecordingSeconds={maxVoiceRecordingSeconds}
-        modelMenuContent={modelMenuContent}
-        modelOptionsOwnerConnectionId={activeConnectionId || undefined}
-        modelOptionsProfile={activeGatewayProfile}
-        reasoningMenuContent={reasoningMenuContent}
-        requestModelOptionsForOwner={actions.requestGateway}
-        {...chatActions}
-      />
-    </HermesLayoutWorkspace>
+    <ChatView
+      gateway={gateway}
+      maxVoiceRecordingSeconds={maxVoiceRecordingSeconds}
+      modelMenuContent={modelMenuContent}
+      modelOptionsOwnerConnectionId={activeConnectionId || undefined}
+      modelOptionsProfile={activeGatewayProfile}
+      reasoningMenuContent={reasoningMenuContent}
+      requestModelOptionsForOwner={actions.requestGateway}
+      {...chatActions}
+    />
   )
 
   // FULL-PAGE views (not chat): a page is not a tab-able surface, so the zone's

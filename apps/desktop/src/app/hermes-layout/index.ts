@@ -6,8 +6,6 @@ export { ArtifactCard, AssistantMessage, ChatSurface, ToolCallRow, UserMessage }
 export type { ArtifactCardProps, ChatSurfaceProps, ToolCallRowProps } from './ChatSurface'
 export { CommandPaletteEntry, HERMES_LAYOUT_COMMAND_LABELS, HERMES_LAYOUT_COMMAND_ROUTES } from './CommandPaletteEntry'
 export type { LayoutCommandId } from './CommandPaletteEntry'
-export { RightPanel, StarburstMark } from './RightPanel'
-export type { RightPanelProps } from './RightPanel'
 export { HermesLayoutShell } from './HermesLayoutShell'
 export type { HermesLayoutShellProps } from './HermesLayoutShell'
 export {
@@ -45,33 +43,35 @@ export {
 } from './layout-store'
 export type { SuspendSessionHandler } from './layout-store'
 export { registerHermesLayout, reportConnectionStatus } from './register'
-export { SessionSidebar, StatusIcon } from './SessionSidebar'
-export type { SessionSidebarProps } from './SessionSidebar'
+export { RightPanel, StarburstMark } from './RightPanel'
+export type { RightPanelProps } from './RightPanel'
 export {
-  TODAY_GROUP_NAME,
-  UNGROUPED_NAME,
-  PROGRESS_RING_CIRCUMFERENCE,
   deriveSessionState,
   groupSessionsByProject,
   isCrossEndMain,
   isSameLocalDay,
+  PROGRESS_RING_CIRCUMFERENCE,
   progressRingOffset,
-  shouldShowUsage
+  shouldShowUsage,
+  TODAY_GROUP_NAME,
+  UNGROUPED_NAME
 } from './session-state'
 export type { UpstreamSessionFlags } from './session-state'
-export { TaskCenter, TaskCenterButton, taskCenterBadgeCount } from './TaskCenter'
+export { SessionSidebar, StatusIcon } from './SessionSidebar'
+export type { SessionSidebarProps } from './SessionSidebar'
+export { TaskCenter, taskCenterBadgeCount, TaskCenterButton } from './TaskCenter'
 export type { TaskCenterProps } from './TaskCenter'
 export { TokenHeatmap } from './TokenHeatmap'
 export type { TokenHeatmapProps } from './TokenHeatmap'
 export { TokenUsagePanel } from './TokenUsagePanel'
 export type { TokenUsagePanelProps } from './TokenUsagePanel'
-export { ConnectionStatus, EndpointSwitch, ModelSelector, readHubModel, useHubModel } from './TopBar'
-export type { HubModelState, ModelOption, ModelSelectorProps } from './TopBar'
+export { ConnectionStatus, EndpointSwitch, ModelSelector, readHubModel, RightPanelToggle, SettingsButton, ThemeDots, useHubModel } from './TopBar'
+export type { HubModelState, ModelOption, ModelSelectorProps, ThemeDotKind } from './TopBar'
 export type {
   AssistantToolId,
-  ConnectionStatus as LayoutConnectionStatus,
   Endpoint,
   HeatCell,
+  ConnectionStatus as LayoutConnectionStatus,
   LayoutSession,
   ProjectGroup,
   RightPanelMode,
@@ -82,6 +82,8 @@ export type {
   WorkbenchTab
 } from './types'
 export {
+  buildHeatmapCells,
+  dayTotal,
   HEATMAP_CELL,
   HEATMAP_COLUMNS,
   HEATMAP_GAP,
@@ -91,8 +93,6 @@ export {
   HubTokenUsageSource,
   LOCAL_USAGE_STORAGE_KEY,
   LocalTokenUsageSource,
-  buildHeatmapCells,
-  dayTotal,
   toLocalDateString,
   usageLevel
 } from './usage-source'

@@ -321,7 +321,13 @@ function useTitlebarControlsVars(controlsPos: { left: number; top: number }): CS
   } as CSSProperties
 }
 
-export function ContribWiring({ children }: { children: ReactNode }) {
+export function ContribWiring({
+  children,
+  hideTitlebarControls = false
+}: {
+  children: ReactNode
+  hideTitlebarControls?: boolean
+}) {
   const queryClient = useQueryClient()
   const location = useLocation()
   const navigate = useNavigate()
@@ -1263,7 +1269,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         {/* HUD and the popped-out Browser have no titlebar to hang these off —
             the clusters are `fixed`, so without this they'd float over the
             surface as orphaned buttons. */}
-        {!isHudWindow() && !isBrowserWindow() && (
+        {!isHudWindow() && !isBrowserWindow() && !hideTitlebarControls && (
           <TitlebarControls
             leftTools={leftTitlebarTools}
             onOpenSettings={() => navigate(SETTINGS_ROUTE)}

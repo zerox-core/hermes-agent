@@ -91,14 +91,12 @@ export interface ChatSurfaceProps {
   usagePanel?: ReactNode
 }
 
-/** 聊天区容器：用量面板与对话二选一由调用方条件渲染（不用 CSS 藏）。 */
+/** 聊天区容器：用量面板与对话区纵向排布，children 占满剩余视口高度，不破坏上游 Thread/Composer 滚动模型。 */
 export function ChatSurface({ children, usagePanel }: ChatSurfaceProps) {
   return (
     <main className="hl-chat">
-      <div className="hl-chat-scroll">
-        {usagePanel}
-        <div className="hl-conv">{children}</div>
-      </div>
+      {usagePanel && <div className="hl-usage-dock">{usagePanel}</div>}
+      <div className="hl-chat-body">{children}</div>
     </main>
   )
 }

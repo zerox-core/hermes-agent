@@ -11,25 +11,34 @@
 // onSelectSession / onGoToSession 完成（路由用 app/routes.ts 的
 // sessionRoute()）。
 
+import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
 
 import { ChatSurface } from './ChatSurface'
 import { CommandPaletteEntry } from './CommandPaletteEntry'
+import { $activeSessionId, $rightPanelOpen, newSession } from './layout-store'
 import { RightPanel } from './RightPanel'
+import { shouldShowUsage } from './session-state'
 import { SessionSidebar } from './SessionSidebar'
 import { TaskCenter, TaskCenterButton } from './TaskCenter'
 import { TokenUsagePanel } from './TokenUsagePanel'
-import { ConnectionStatus, EndpointSwitch, type ModelOption, ModelSelector } from './TopBar'
-import { $activeSessionId, $rightPanelOpen, newSession } from './layout-store'
-import { shouldShowUsage } from './session-state'
-import type { LayoutSession, ProjectGroup, TaskItem, WorkbenchTab } from './types'
+import {
+  ConnectionStatus,
+  EndpointSwitch,
+  type ModelOption,
+  ModelSelector,
+  RightPanelToggle,
+  SettingsButton
+} from './TopBar'
+import type { Endpoint, LayoutSession, ProjectGroup, TaskItem, WorkbenchTab } from './types'
 import type { TokenUsageSource } from './usage-source'
-import { useStore } from '@nanostores/react'
 
 export interface HermesLayoutShellProps {
   groups: ProjectGroup[]
   tasks: TaskItem[]
   models: ModelOption[]
+  /** 当前模型显示名回退（未配置 Hub 时取上游当前模型）。 */
+  currentModelName?: string | null
   /** 当前激活会话的消息数（用量面板判定用；新会话为 0）。 */
   messageCount: number
   usageSource: TokenUsageSource
@@ -39,21 +48,34 @@ export interface HermesLayoutShellProps {
   /** 工作台三页签内容（复用上游组件；未激活页签不渲染）。 */
   workbenchBodies?: Partial<Record<WorkbenchTab, ReactNode>>
   assistantBody?: ReactNode
+  banners?: ReactNode
   endpointLabel: string
+  onNewSession?: () => void
+  onOpenModelPicker?: () => void
+  onOpenSettings?: () => void
+  onSwitchEndpoint?: (endpoint: Endpoint) => void
   onSelectSession: (session: LayoutSession) => void
   onGoToSession: (sessionId: string) => void
+  themeDots?: ReactNode
 }
 
 export function HermesLayoutShell({
   assistantBody,
+  banners,
   children,
+  currentModelName,
   endpointLabel,
   groups,
   messageCount,
   models,
   onGoToSession,
+  onNewSession,
+  onOpenModelPicker,
+  onOpenSettings,
   onSelectSession,
+  onSwitchEndpoint,
   tasks,
+  themeDots,
   todaySummary,
   usageSource,
   workbenchBodies
@@ -65,20 +87,25 @@ export function HermesLayoutShell({
   return (
     <div className="hl hl-shell">
       <header className="hl-topbar">
-        <EndpointSwitch />
+        <EndpointSwitch onSwitch={onSwitchEndpoint} />
         <ConnectionStatus />
         <span className="hl-spacer" />
-        <ModelSelector models={models} />
+        <ModelSelector fallbackModel={currentModelName} models={models} onOpenPicker={onOpenModelPicker} />
         <TaskCenterButton tasks={tasks} />
+        {themeDots}
         <CommandPaletteEntry />
+        <RightPanelToggle />
+        {onOpenSettings && <SettingsButton onOpen={onOpenSettings} />}
       </header>
+
+      {banners}
 
       <TaskCenter onGoToSession={onGoToSession} tasks={tasks} />
 
       <div className="hl-workbench" data-right={rightOpen ? 'open' : 'closed'}>
         <SessionSidebar
           groups={groups}
-          onNewSession={() => newSession()}
+          onNewSession={() => (onNewSession ? onNewSession() : newSession())}
           onSelectSession={onSelectSession}
           todaySummary={todaySummary}
         />
