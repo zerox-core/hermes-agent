@@ -96,6 +96,25 @@ def test_startup_fast_import_weight():
     )
 
 
+@pytest.mark.parametrize("extra, expected_checks", [([], [True]), (["--no-update-check"], [])])
+def test_version_probe_leaves_passive_update_status_opt_out(extra, expected_checks, monkeypatch, capsys):
+    from hermes_cli import _startup_fast, source_check
+
+    checks = []
+
+    def check_for_updates(*, passive):
+        checks.append(passive)
+        return {"behind": 0}
+
+    monkeypatch.setattr(_startup_fast, "container_mode_may_be_active", lambda: False)
+    monkeypatch.setattr(source_check, "check_for_updates", check_for_updates)
+    assert _startup_fast.try_fast_version(["--version", *extra])
+    output = capsys.readouterr().out
+    assert "Install directory:" in output
+    assert ("Up to date" in output) == bool(expected_checks)
+    assert checks == expected_checks
+
+
 # A dead local proxy: every HTTP(S) call (GitHub's API, a git https fetch) fails at once.
 _OFFLINE = {"HTTPS_PROXY": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
             "https_proxy": "http://127.0.0.1:9", "http_proxy": "http://127.0.0.1:9",

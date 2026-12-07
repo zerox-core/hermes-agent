@@ -32,6 +32,8 @@ import pytest
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.run import GatewayRunner
+from gateway.status import flush_runtime_status_async, read_runtime_status
+from tests.waiting import async_wait_until
 
 
 class _OrderRecorder:
@@ -76,6 +78,83 @@ class _TimingAdapter(BasePlatformAdapter):
 
     async def get_chat_info(self, chat_id):
         return {"id": chat_id}
+
+
+class _GatedFeishu(_TimingAdapter):
+    def __init__(self, outcome):
+        super().__init__(Platform.FEISHU, 0)
+        self.outcome = outcome
+        self.connecting = asyncio.Event()
+        self.release = asyncio.Event()
+        self.cancelled = asyncio.Event()
+        self.disconnected = asyncio.Event()
+
+    async def connect(self, *, is_reconnect: bool = False) -> bool:
+        self.connecting.set()
+        try:
+            await self.release.wait()
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
+        if self.outcome == "fatal":
+            self._set_fatal_error("bad_credentials", "credentials rejected", retryable=False)
+        return self.outcome == "connected"
+
+    async def disconnect(self) -> None:
+        await super().disconnect()
+        self.disconnected.set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["connected", "retrying", "fatal", "cancelled"])
+async def test_desktop_ready_does_not_wait_for_feishu(monkeypatch, tmp_path, outcome):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("GATEWAY_ASYNC_PLATFORM_CONNECT", "1")
+    feishu = _GatedFeishu(outcome)
+    listener = _TimingAdapter(Platform.WEBHOOK, 0)
+    adapters = {item.platform: item for item in (feishu, listener)}
+    runner = GatewayRunner(GatewayConfig(
+        platforms={platform: adapter.config for platform, adapter in adapters.items()},
+        sessions_dir=tmp_path / "sessions",
+        multiplex_profiles=False,
+    ))
+    monkeypatch.setattr(runner, "_create_adapter", lambda platform, config: adapters[platform])
+
+    async def platform_state():
+        await flush_runtime_status_async()
+        return read_runtime_status()["platforms"]["feishu"]["state"]
+
+    try:
+        assert await asyncio.wait_for(runner.start(), timeout=10)
+        await asyncio.wait_for(feishu.connecting.wait(), timeout=10)
+        assert not feishu.release.is_set()
+        assert runner.adapters == {Platform.WEBHOOK: listener}
+        assert read_runtime_status()["gateway_state"] == "running"
+        assert await platform_state() == "connecting"
+        assert feishu._message_handler is not None
+        if outcome == "cancelled":
+            await runner.stop()
+            assert feishu.cancelled.is_set()
+            assert feishu.disconnected.is_set()
+            assert Platform.FEISHU not in runner.adapters
+            assert Platform.FEISHU not in runner._failed_platforms
+            return
+
+        feishu.release.set()
+
+        async def outcome_published():
+            return await platform_state() == outcome
+
+        await async_wait_until(outcome_published)
+        if outcome == "connected":
+            assert runner.delivery_router.adapters[Platform.FEISHU] is feishu
+        else:
+            assert feishu.disconnected.is_set()
+            assert (Platform.FEISHU in runner._failed_platforms) == (outcome == "retrying")
+        assert read_runtime_status()["gateway_state"] == ("degraded" if outcome == "fatal" else "running")
+    finally:
+        feishu.release.set()
+        await runner.stop()
 
 
 @pytest.mark.asyncio

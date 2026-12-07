@@ -7,6 +7,7 @@ export function desktopBackendSpawnEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessE
     // all-adapters-down and let the reconnect watcher recover instead. Written LAST
     // so no earlier spread can override it. Older runtimes ignore the unknown
     // variable and keep the historical exit behavior.
-    GATEWAY_ON_ALL_ADAPTERS_DOWN: 'stay_alive'
+    GATEWAY_ON_ALL_ADAPTERS_DOWN: 'stay_alive',
+    GATEWAY_ASYNC_PLATFORM_CONNECT: '1'
   }
 }

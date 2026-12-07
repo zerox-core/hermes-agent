@@ -2034,7 +2034,7 @@ def _print_version_info(*, check_updates: bool = True) -> None:
 
 def cmd_version(args):
     """Show version (--version/-V flag)."""
-    _print_version_info(check_updates=True)
+    _print_version_info(check_updates=not args.no_update_check)
 
 
 def cmd_uninstall(args):
@@ -2958,7 +2958,7 @@ def _try_termux_fast_cli_launch() -> bool:
         return False
 
     if _startup_fast.is_global_fast_version_argv(argv):
-        _print_version_info(check_updates=True)
+        _print_version_info(check_updates="--no-update-check" not in argv)
         return True
 
     first = _first_positional_argv()

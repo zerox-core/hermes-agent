@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import path from 'node:path'
 
 import { buildDesktopBackendEnv } from './backend-env'
-import { execProbe, resolveProbeTimeoutMs } from './backend-probes'
+import { probeInstalledHermesVersion, resolveProbeTimeoutMs } from './backend-probes'
 import { resolveInstallationLauncherAsync } from './updater-process'
 
 export interface SourceBackend {
@@ -43,8 +43,10 @@ export async function resolveSourceInstallationBackend(
   const command: string = shell ? `"${launcher}"` : launcher
   const env: NodeJS.ProcessEnv = buildDesktopBackendEnv({ currentEnv: options.env ?? process.env })
 
+  const started = performance.now()
+
   try {
-    await execProbe(command, ['--version'], {
+    await probeInstalledHermesVersion(command, {
       cwd: root,
       env: { ...process.env, ...options.env, ...env },
       shell,
@@ -57,6 +59,8 @@ export async function resolveSourceInstallationBackend(
 
     return null
   }
+
+  options.log?.(`[boot] Installed launcher version probe completed in ${Math.round(performance.now() - started)}ms`)
 
   return {
     kind: 'command',

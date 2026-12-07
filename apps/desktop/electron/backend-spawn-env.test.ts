@@ -4,11 +4,12 @@ import { test } from 'vitest'
 
 import { desktopBackendSpawnEnv } from './backend-spawn-env'
 
-test('desktopBackendSpawnEnv keeps the base env and stamps stay_alive last', () => {
+test('desktopBackendSpawnEnv keeps the base env and enables desktop gateway policy', () => {
   const base = {
     HERMES_HOME: '/tmp/home',
     HERMES_DESKTOP: '1',
     GATEWAY_ON_ALL_ADAPTERS_DOWN: 'exit',
+    GATEWAY_ASYNC_PLATFORM_CONNECT: '0',
     PATH: '/usr/bin'
   }
 
@@ -22,4 +23,5 @@ test('desktopBackendSpawnEnv keeps the base env and stamps stay_alive last', () 
   // (#118080). Stamped unconditionally — an inherited value cannot opt the child
   // back into the failure exit.
   assert.equal(env.GATEWAY_ON_ALL_ADAPTERS_DOWN, 'stay_alive')
+  assert.equal(env.GATEWAY_ASYNC_PLATFORM_CONNECT, '1')
 })

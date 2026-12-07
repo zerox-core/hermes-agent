@@ -224,6 +224,44 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         finally:
             adapter._platform_lock_takeover_allowed = False
 
+    async def _connect_deferred_platform(self, platform, config, adapter, home: Path) -> None:
+        """Run one cold connect after local startup, without startup lock takeover."""
+        from gateway.run import _profile_runtime_scope
+
+        retryable, fatal = [], []
+        try:
+            scope = _profile_runtime_scope(home, hydrate_secrets=False) if self._multiplex_on() else contextlib.nullcontext()
+            with scope:
+                result = await self._connect_one_startup(platform, config, adapter)
+            if self._startup_should_abort():
+                await self._startup_teardown_adapter(adapter, platform)
+                return
+            connected = await self._start_aggregate_connect_results([result], retryable, fatal)
+        except asyncio.CancelledError:
+            await self._startup_teardown_adapter(adapter, platform)
+            raise
+        finally:
+            self._deferred_primary_adapters.pop(platform, None)
+        if connected:
+            await self._recover_after_primary_platform_connection(platform)
+        elif retryable:
+            self._ensure_reconnect_watcher_running()
+        elif fatal:
+            self._startup_parked_platforms = True
+            if self._running and not (self._external_drain_active or self._startup_should_abort()):
+                self._update_runtime_status(self._serving_state())
+
+    async def _cancel_deferred_platform_connects(self) -> None:
+        tasks = tuple(getattr(self, "_deferred_platform_tasks", ()))
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        pending = getattr(self, "_deferred_primary_adapters", {})
+        for platform, adapter in tuple(pending.items()):
+            if pending.pop(platform, None) is not None:
+                await self._startup_teardown_adapter(adapter, platform)
+
     async def _handle_reaction_event(self, ctx: dict[str, Any]) -> None:
         """Fan a normalised reaction event out to the HookRegistry; errors never block the adapter."""
         event_name = str(ctx.get("event_name") or "reaction:added")
@@ -234,6 +272,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         """React to an adapter failure after startup (retryable → background reconnect queue). Runs
         detached: the notification arrives on the failing adapter's own polling task, which the
         handler's disconnect can cancel mid-flight, stranding the platform half-handled."""
+        if getattr(self, "_deferred_primary_adapters", {}).get(adapter.platform) is adapter:
+            return
         tasks = getattr(self, "_fatal_handler_tasks", None)
         if tasks is None:
             tasks = self._fatal_handler_tasks = set()
@@ -933,6 +973,10 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             logger.info("⚠ %s reconnected in degraded mode (receive path not yet confirmed)", platform.value)
         else:
             logger.info("✓ %s reconnected successfully", platform.value)
+        await self._recover_after_primary_platform_connection(platform)
+
+    async def _recover_after_primary_platform_connection(self, platform) -> None:
+        """Replay work missed while this primary platform was unavailable."""
         self._schedule_restart_notice_replay()
         # Responses rejected while down are owned by this live process (startup recovery cannot claim them).
         with _log_suppressed(
@@ -1045,7 +1089,8 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         """Resource claim -> owning profile for every live or queued primary adapter (credential:
         one account polled once; listener: one bind+port). A queued retryable primary owns both."""
         claimed: dict[tuple, str] = {}
-        for _plat, _ad in self.adapters.items():
+        adapters = {**getattr(self, "_deferred_primary_adapters", {}), **self.adapters}
+        for _plat, _ad in adapters.items():
             fp = self._adapter_credential_fingerprint(_ad)
             for claim in ((_plat, fp) if fp is not None else None, self._adapter_listener_claim(_plat, _ad)):
                 if claim is not None:

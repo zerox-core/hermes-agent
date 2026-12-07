@@ -235,6 +235,34 @@ test('Windows console selection uses only the selected interpreter directory', (
   }
 })
 
+test.skipIf(process.platform !== 'win32').each([false, true])(
+  'Windows startup probes the current launcher, with legacy fallback=%s',
+  async legacy => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'source-probe-'))
+    const launcher = path.join(temp, '.hermes', 'bin', 'hermes.cmd')
+    const calls = path.join(temp, 'calls.txt')
+
+    try {
+      fs.mkdirSync(path.dirname(launcher), { recursive: true })
+      fs.mkdirSync(path.join(temp, 'hermes_cli'))
+      fs.writeFileSync(path.join(temp, 'hermes_cli', 'main.py'), '')
+      fs.writeFileSync(launcher, `@echo off\r\necho %*>>"${calls}"\r\n` +
+        `if "%~2"=="--no-update-check" exit /b ${legacy ? 2 : 0}\r\nexit /b 0\r\n`)
+
+      const backend = await resolveSourceInstallationBackend(temp, ['gateway', 'ensure'])
+      assert.deepEqual(backend?.args, ['gateway', 'ensure'])
+      assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split(/\r?\n/), legacy
+        ? ['--version --no-update-check', '--version']
+        : ['--version --no-update-check'])
+
+      fs.writeFileSync(launcher, '@echo off\r\nexit /b 17\r\n')
+      assert.equal(await resolveSourceInstallationBackend(temp, []), null)
+    } finally {
+      fs.rmSync(temp, { recursive: true, force: true })
+    }
+  }
+)
+
 test.skipIf(process.platform !== 'win32')('Windows startup reports a staged launcher exit code', async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'source-probe-'))
   const launcher = path.join(temp, '.hermes', 'bin', 'hermes.cmd')

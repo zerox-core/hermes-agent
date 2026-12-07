@@ -18,7 +18,7 @@ from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from pathlib import Path
 from agent.i18n import t
-from gateway.config import Platform
+from gateway.config import Platform, platform_binds_port
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
@@ -35,6 +35,11 @@ from typing import Any, Dict, Optional, Tuple
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+_DEFERRED_IM_PLATFORMS = frozenset({
+    Platform.TELEGRAM, Platform.DISCORD, Platform.SLACK, Platform.SIGNAL, Platform.MATTERMOST,
+    Platform.MATRIX, Platform.EMAIL, Platform.FEISHU, Platform.DINGTALK, Platform.WECOM,
+    Platform.WEIXIN, Platform.QQBOT,
+})
 # What adapters' ``get_chat_info`` reports for a chat every member reads (a handoff home that is no DM).
 _HANDOFF_SHARED_CHAT_TYPES = frozenset({"group", "channel", "forum", "room", "supergroup", "thread"})
 
@@ -1276,6 +1281,17 @@ class GatewayStartupMixin:
             _pending_connects.append((platform, platform_config, adapter))
         return False, enabled_platform_count, _multiplex_skipped_platforms, _pending_connects
 
+    async def _connect_one_startup(self, platform, config, adapter):
+        logger.info("Connecting to %s...", platform.value)
+        self._update_platform_runtime_status(
+            platform.value, platform_state="connecting", error_code=None, error_message=None,
+        )
+        try:
+            connected = await self._connect_initial_adapter_with_timeout(adapter, platform)
+        except Exception as exc:
+            return (platform, adapter, config, "exception", exc)
+        return (platform, adapter, config, "ok" if connected else "failed", None)
+
     async def _start_connect_pending(self, _pending_connects: list) -> Optional[list]:
         """Connect the pre-filtered adapters concurrently. Returns the raw per-platform results, or
         None when a restart/shutdown aborted startup mid-connect (adapters already torn down)."""
@@ -1283,15 +1299,7 @@ class GatewayStartupMixin:
             """Connect a single platform; never let one block the others (#83791)."""
             if await self._abort_startup_if_shutdown_requested(adp, p):
                 return (p, adp, p_cfg, "aborted", None)
-            logger.info("Connecting to %s...", p.value)
-            self._update_platform_runtime_status(
-                p.value, platform_state="connecting", error_code=None, error_message=None,
-            )
-            try:
-                ok = await self._connect_initial_adapter_with_timeout(adp, p)
-            except Exception as _exc:
-                return (p, adp, p_cfg, "exception", _exc)
-            return (p, adp, p_cfg, "ok" if ok else "failed", None)
+            return await self._connect_one_startup(p, p_cfg, adp)
 
         if not _pending_connects:
             return []
@@ -1666,6 +1674,8 @@ class GatewayStartupMixin:
         try:
             return await self._start_impl()
         finally:
+            if not self._running and self._stop_task is None:
+                await self._cancel_deferred_platform_connects()
             # Every startup path (early aborts included) ends here: bound startup on the latest
             # diagnostic snapshot once, instead of flushing at each return.
             await self._start_flush_runtime_status()
@@ -1698,6 +1708,16 @@ class GatewayStartupMixin:
             return True
         if await self._abort_startup_if_shutdown_requested():
             return True
+        deferred = []
+        if os.getenv("GATEWAY_ASYNC_PLATFORM_CONNECT") == "1":
+            blocking = []
+            for platform, platform_config, adapter in _pending_connects:
+                if platform in _DEFERRED_IM_PLATFORMS and not platform_binds_port(platform.value, platform_config.extra):
+                    deferred.append((platform, platform_config, adapter))
+                else:
+                    blocking.append((platform, platform_config, adapter))
+            _pending_connects = blocking
+        self._deferred_primary_adapters = {platform: adapter for platform, _, adapter in deferred}
         _raw = await self._start_connect_pending(_pending_connects)
         if _raw is None:
             return True
@@ -1711,10 +1731,12 @@ class GatewayStartupMixin:
         )
         if _aborted:
             return True
-        if self._start_handle_no_connections(
-            connected_count, enabled_platform_count, startup_retryable_errors, startup_nonretryable_errors
-        ):
-            return True
+        if enabled_platform_count != len(deferred) or not deferred:
+            if self._start_handle_no_connections(
+                connected_count, enabled_platform_count - len(deferred),
+                startup_retryable_errors, startup_nonretryable_errors,
+            ):
+                return True
         if await self._abort_startup_if_shutdown_requested():
             return True
         self.delivery_router.adapters = self.adapters
@@ -1726,6 +1748,18 @@ class GatewayStartupMixin:
         # line next to "Gateway running with N platform(s)".
         self._update_runtime_status(self._serving_state())
         await self._start_finish_wiring(connected_count)
+        if deferred and not self._startup_should_abort():
+            from hermes_constants import get_hermes_home
+            home = get_hermes_home()
+            self._deferred_platform_tasks = set()
+            for platform, config, adapter in deferred:
+                task = self._spawn_supervised(
+                    lambda platform=platform, config=config, adapter=adapter: (
+                        self._connect_deferred_platform(platform, config, adapter, home)
+                    ),
+                    f"initial_connect:{platform.value}", restart=False,
+                )
+                self._track_task_in(self._deferred_platform_tasks, task)
         self._start_spawn_background_watchers()
         from hermes_cli.observability.shared_metrics_startup import record_process_ready
         record_process_ready("gateway_boot", background=True)

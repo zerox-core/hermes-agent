@@ -38,6 +38,12 @@ const PROBE_TIMEOUT_MS = resolveProbeTimeoutMs()
 
 class ProbeTimeoutError extends Error {}
 
+class ProbeExitError extends Error {
+  constructor(readonly code: number | null, signal: NodeJS.Signals | null) {
+    super(signal ? `terminated by ${signal}` : `exit code ${code}`)
+  }
+}
+
 /**
  * Run without blocking the event loop; on timeout only, retry once before failing.
  * Non-timeout failures (ENOENT, non-zero exit) fail immediately.
@@ -65,7 +71,7 @@ async function execProbe(
         } else if (code === 0) {
           resolve()
         } else {
-          reject(new Error(signal ? `terminated by ${signal}` : `exit code ${code}`))
+          reject(new ProbeExitError(code, signal))
         }
       })
     })
@@ -84,6 +90,19 @@ async function execProbe(
         throw new ProbeTimeoutError(`timed out after ${options.timeout}ms per attempt (retried once)`)
       }
     }
+  }
+}
+
+/** Check launcher liveness without waiting on passive update discovery. */
+async function probeInstalledHermesVersion(command: string, options: Parameters<typeof execProbe>[2]): Promise<void> {
+  try {
+    await execProbe(command, ['--version', '--no-update-check'], options)
+  } catch (error) {
+    if (!(error instanceof ProbeExitError) || error.code !== 2) {
+      throw error
+    }
+
+    await execProbe(command, ['--version'], options)
   }
 }
 
@@ -173,6 +192,7 @@ export {
   canImportHermesCli,
   DEFAULT_PROBE_TIMEOUT_MS,
   execProbe,
+  probeInstalledHermesVersion,
   PROBE_TIMEOUT_MS,
   resolveProbeTimeoutMs,
   shouldTrustHermesOverride,
