@@ -51,6 +51,7 @@ export interface AssistantSession {
   status: SessionStatus
   channel: ChannelTag
   endpoint: EndpointKind
+  lastActive?: number | null
   messages: ChatMessage[]
 }
 

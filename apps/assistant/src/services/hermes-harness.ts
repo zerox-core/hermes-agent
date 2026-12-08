@@ -1,0 +1,515 @@
+import { invokeNative, isTauriRuntime, listenNative } from './tauri-bridge'
+
+export interface HarnessStatus {
+  running: boolean
+  apiOrigin: string | null
+  profileId: string | null
+  instanceId: string | null
+  launcherPath: string
+  probeMs: number
+}
+
+export interface NativeSessionSummary {
+  id: string
+  title?: string | null
+  cwd?: string | null
+  source?: string | null
+  last_active?: number | null
+  message_count?: number | null
+  pinned?: boolean | null
+}
+
+export interface NativeStoredMessage {
+  id?: string | number
+  role: string
+  content?: string | Array<{ type?: string; text?: string }> | null
+}
+
+export interface LocalGatewayConfig {
+  hermesHome: string
+  launcherPath: string
+  apiOrigin: string | null
+  running: boolean
+}
+
+export interface NativeModelOptionRow {
+  provider?: string
+  model?: string
+  label?: string
+}
+
+export interface NativeModelInfo {
+  provider?: string
+  model?: string
+}
+
+export interface CustomEndpointRecord {
+  id: string
+  name: string
+  base_url: string
+  model: string
+  api_mode?: string
+  models?: string[]
+  has_api_key?: boolean
+  is_default?: boolean
+}
+
+export interface CustomEndpointPayload {
+  id?: string
+  name: string
+  base_url: string
+  model: string
+  api_key?: string
+  api_mode?: '' | 'chat_completions' | 'codex_responses' | 'anthropic_messages'
+  discover_models?: boolean
+  models?: string[]
+  make_default?: boolean
+}
+
+export interface NativeCronJob {
+  id: string
+  name?: string
+  schedule?: string
+  prompt?: string
+  paused?: boolean
+  enabled?: boolean
+  last_run_at?: string | number | null
+  next_run_at?: string | number | null
+  last_status?: string | null
+}
+
+export interface NativeSkillItem {
+  name: string
+  description?: string
+  enabled?: boolean
+  category?: string
+}
+
+export interface LocalMemoryEntry {
+  id: string
+  scope: 'global' | 'project'
+  title: string
+  content: string
+  path: string
+  updatedAt: number
+}
+
+export interface ArchiveDocEntry {
+  name: string
+  path: string
+  updatedAt: number
+  size: number
+}
+
+export type ReasoningEffort = 'default' | 'none' | 'low' | 'medium' | 'high' | 'xhigh'
+
+export interface HarnessWsEvent {
+  type: string
+  session_id?: string
+  payload?: Record<string, unknown>
+}
+
+interface PendingRpc {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+export function extractMessageText(content: NativeStoredMessage['content']): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map(part => (typeof part?.text === 'string' ? part.text : ''))
+      .filter(Boolean)
+      .join('\n')
+  }
+  return ''
+}
+
+export function parseModelOptionsResponse(res: unknown): NativeModelOptionRow[] {
+  if (!res || typeof res !== 'object') return []
+  const obj = res as {
+    options?: NativeModelOptionRow[]
+    models?: NativeModelOptionRow[]
+    providers?: Array<{ slug?: string; name?: string; is_current?: boolean; models?: string[]; authenticated?: boolean }>
+  }
+  if (Array.isArray(obj.providers)) {
+    const out: NativeModelOptionRow[] = []
+    const sorted = [...obj.providers].sort((a, b) => Number(Boolean(b.is_current)) - Number(Boolean(a.is_current)))
+    for (const p of sorted) {
+      const provider = p.slug || p.name
+      if (!provider || !Array.isArray(p.models)) continue
+      for (const m of p.models) {
+        if (typeof m === 'string' && m.trim()) {
+          out.push({ provider, model: m, label: m })
+        }
+      }
+    }
+    return out
+  }
+  if (Array.isArray(obj.options)) return obj.options
+  if (Array.isArray(obj.models)) return obj.models
+  return []
+}
+
+export function mapNativeSourceToChannel(source?: string | null): '飞书' | 'Android' | '网页' | '本地' | '桌面' {
+  const s = (source ?? '').toLowerCase()
+  if (s.includes('feishu') || s.includes('lark')) return '飞书'
+  if (s.includes('android')) return 'Android'
+  if (s.includes('web')) return '网页'
+  if (s.includes('cli') || s.includes('tui')) return '本地'
+  return '桌面'
+}
+
+export class HermesHarnessClient {
+  private nativeConnected = false
+  private nativeListenersBound = false
+  private seq = 0
+  private pending = new Map<number, PendingRpc>()
+  private listeners = new Set<(event: HarnessWsEvent) => void>()
+  private connectFlight: Promise<void> | null = null
+
+  isAvailable(): boolean {
+    return isTauriRuntime()
+  }
+
+  isConnected(): boolean {
+    return this.nativeConnected
+  }
+
+  onEvent(listener: (event: HarnessWsEvent) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  async ensureGateway(forceRefresh = false): Promise<HarnessStatus> {
+    return invokeNative<HarnessStatus>('harness_ensure_gateway', { forceRefresh })
+  }
+
+  async getLocalGatewayConfig(): Promise<LocalGatewayConfig> {
+    return invokeNative<LocalGatewayConfig>('get_local_gateway_config')
+  }
+
+  async saveLocalGatewayConfig(hermesHome: string, launcherPath: string): Promise<HarnessStatus> {
+    return invokeNative<HarnessStatus>('save_local_gateway_config', { hermesHome, launcherPath })
+  }
+
+  async httpRequest<T>(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: string, body?: unknown): Promise<T> {
+    return invokeNative<T>('harness_http_request', { method, path, body: body ?? null })
+  }
+
+  async getModelOptions(refresh = false): Promise<NativeModelOptionRow[]> {
+    const query = refresh ? '/api/model/options?explicit_only=1&refresh=1' : '/api/model/options?explicit_only=1'
+    const res = await this.httpRequest<unknown>('GET', query)
+    return parseModelOptionsResponse(res)
+  }
+
+  async listSessions(limit = 40): Promise<NativeSessionSummary[]> {
+    const res = await this.httpRequest<{ sessions?: NativeSessionSummary[] } | NativeSessionSummary[]>(
+      'GET',
+      `/api/sessions?limit=${limit}&offset=0&min_messages=0`
+    )
+    if (Array.isArray(res)) return res
+    return Array.isArray(res?.sessions) ? res.sessions : []
+  }
+
+  async getSessionMessages(sessionId: string): Promise<NativeStoredMessage[]> {
+    const res = await this.httpRequest<{ messages?: NativeStoredMessage[] } | NativeStoredMessage[]>(
+      'GET',
+      `/api/sessions/${encodeURIComponent(sessionId)}/messages`
+    )
+    if (Array.isArray(res)) return res
+    return Array.isArray(res?.messages) ? res.messages : []
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    await this.httpRequest('DELETE', `/api/sessions/${encodeURIComponent(sessionId)}`)
+  }
+
+  async getModelInfo(): Promise<NativeModelInfo> {
+    return this.httpRequest<NativeModelInfo>('GET', '/api/model/info')
+  }
+
+  async setGlobalModel(provider: string, model: string): Promise<void> {
+    await this.httpRequest('POST', '/api/model/set', { scope: 'main', provider, model })
+  }
+
+  async connect(): Promise<void> {
+    if (this.isConnected()) return
+    if (this.connectFlight) return this.connectFlight
+
+    this.connectFlight = (async () => {
+      if (!this.nativeListenersBound) {
+        await listenNative<string>('hermes-ws-message', raw => {
+          this.handleFrame(raw)
+        })
+        await listenNative<string>('hermes-ws-closed', reason => {
+          this.nativeConnected = false
+          for (const [, waiter] of this.pending) {
+            clearTimeout(waiter.timer)
+            waiter.reject(new Error(`Hermes gateway WebSocket ${reason || 'closed'}`))
+          }
+          this.pending.clear()
+        })
+        this.nativeListenersBound = true
+      }
+      await invokeNative<void>('harness_ws_connect')
+      this.nativeConnected = true
+    })().finally(() => {
+      this.connectFlight = null
+    })
+
+    return this.connectFlight
+  }
+
+  private handleFrame(raw: string): void {
+    let frame: Record<string, unknown>
+    try {
+      frame = JSON.parse(raw) as Record<string, unknown>
+    } catch {
+      return
+    }
+
+    if (typeof frame.id === 'number' && this.pending.has(frame.id)) {
+      const waiter = this.pending.get(frame.id)!
+      this.pending.delete(frame.id)
+      clearTimeout(waiter.timer)
+      if (frame.error) {
+        const errObj = frame.error as { message?: string }
+        waiter.reject(new Error(errObj.message || JSON.stringify(frame.error)))
+      } else {
+        waiter.resolve(frame.result)
+      }
+      return
+    }
+
+    // Handle canonical JSON-RPC event envelope: { jsonrpc: "2.0", method: "event", params: { type, session_id, payload } }
+    if (frame.method === 'event' && frame.params && typeof frame.params === 'object') {
+      const params = frame.params as Record<string, unknown>
+      if (typeof params.type === 'string') {
+        const event: HarnessWsEvent = {
+          type: params.type,
+          session_id: typeof params.session_id === 'string' ? params.session_id : undefined,
+          payload: (params.payload && typeof params.payload === 'object' ? params.payload : {}) as Record<string, unknown>
+        }
+        for (const listener of this.listeners) {
+          listener(event)
+        }
+        return
+      }
+    }
+
+    if (typeof frame.type === 'string') {
+      const event: HarnessWsEvent = {
+        type: frame.type,
+        session_id: typeof frame.session_id === 'string' ? frame.session_id : undefined,
+        payload: (frame.payload && typeof frame.payload === 'object' ? frame.payload : {}) as Record<string, unknown>
+      }
+      for (const listener of this.listeners) {
+        listener(event)
+      }
+    }
+  }
+
+  async request<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}): Promise<T> {
+    await this.connect()
+    if (!this.nativeConnected) {
+      throw new Error('Hermes gateway WebSocket is not connected')
+    }
+    const id = ++this.seq
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`RPC timeout for ${method}`))
+      }, 30_000)
+
+      this.pending.set(id, {
+        resolve: v => resolve(v as T),
+        reject,
+        timer
+      })
+      const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params })
+      void invokeNative<void>('harness_ws_send', { payload }).catch(err => {
+        const waiter = this.pending.get(id)
+        if (waiter) {
+          this.pending.delete(id)
+          clearTimeout(waiter.timer)
+          waiter.reject(err instanceof Error ? err : new Error(String(err)))
+        }
+      })
+    })
+  }
+
+  async createSession(opts?: {
+    model?: string
+    provider?: string
+    reasoningEffort?: ReasoningEffort
+  }): Promise<{ sessionId: string; storedSessionId: string }> {
+    const reqId = `req_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    const params: Record<string, unknown> = {
+      source: 'gui',
+      request_id: reqId
+    }
+    if (opts?.model) params.model = opts.model
+    if (opts?.provider) params.provider = opts.provider
+    if (opts?.reasoningEffort && opts.reasoningEffort !== 'default') {
+      params.reasoning_effort = opts.reasoningEffort
+    }
+    const res = await this.request<{ session_id?: string; stored_session_id?: string }>('session.create', params)
+    const sessionId = res.session_id ?? res.stored_session_id
+    if (!sessionId) throw new Error('Gateway session.create did not return a session_id')
+    return { sessionId, storedSessionId: res.stored_session_id ?? sessionId }
+  }
+
+  async setSessionModel(sessionId: string, provider: string, model: string): Promise<void> {
+    const value = provider ? `${model} --provider ${provider}` : model
+    await this.request('config.set', {
+      session_id: sessionId,
+      key: 'model',
+      value,
+      confirm_expensive_model: true
+    })
+  }
+
+  async resetSessionModel(sessionId: string): Promise<void> {
+    await this.request('config.set', {
+      session_id: sessionId,
+      key: 'model',
+      value: 'reset'
+    })
+  }
+
+  async setSessionReasoning(sessionId: string, effort: ReasoningEffort): Promise<void> {
+    const value = effort === 'default' ? 'medium' : effort
+    await this.request('config.set', {
+      session_id: sessionId,
+      key: 'reasoning',
+      value,
+      scope: 'session'
+    })
+  }
+
+  async setGlobalReasoning(effort: Exclude<ReasoningEffort, 'default'>): Promise<void> {
+    await this.request('config.set', {
+      key: 'reasoning',
+      value: effort,
+      scope: 'global'
+    })
+  }
+
+  async listCustomEndpoints(): Promise<CustomEndpointRecord[]> {
+    const res = await this.httpRequest<{ endpoints?: CustomEndpointRecord[] } | CustomEndpointRecord[]>(
+      'GET',
+      '/api/providers/custom-endpoints'
+    )
+    if (Array.isArray(res)) return res
+    return Array.isArray(res?.endpoints) ? res.endpoints : []
+  }
+
+  async upsertCustomEndpoint(payload: CustomEndpointPayload): Promise<void> {
+    await this.httpRequest('POST', '/api/providers/custom-endpoints', payload)
+  }
+
+  async deleteCustomEndpoint(endpointId: string): Promise<void> {
+    await this.httpRequest('DELETE', `/api/providers/custom-endpoints/${encodeURIComponent(endpointId)}`)
+  }
+
+  async getGatewayConfig(): Promise<Record<string, unknown>> {
+    const res = await this.httpRequest<Record<string, unknown>>('GET', '/api/config')
+    return res && typeof res === 'object' ? res : {}
+  }
+
+  async updateGatewayConfig(config: Record<string, unknown>): Promise<void> {
+    await this.httpRequest('PUT', '/api/config', config)
+  }
+
+  async listCronJobs(): Promise<NativeCronJob[]> {
+    const res = await this.httpRequest<{ jobs?: NativeCronJob[] } | NativeCronJob[]>('GET', '/api/cron/jobs')
+    if (Array.isArray(res)) return res
+    return Array.isArray(res?.jobs) ? res.jobs : []
+  }
+
+  async triggerCronJob(jobId: string): Promise<void> {
+    await this.httpRequest('POST', `/api/cron/jobs/${encodeURIComponent(jobId)}/trigger`)
+  }
+
+  async setCronJobPaused(jobId: string, paused: boolean): Promise<void> {
+    await this.httpRequest('POST', `/api/cron/jobs/${encodeURIComponent(jobId)}/${paused ? 'pause' : 'resume'}`)
+  }
+
+  async createCronJob(name: string, schedule: string, prompt: string): Promise<void> {
+    await this.httpRequest('POST', '/api/cron/jobs', { name, schedule, prompt })
+  }
+
+  async listSkills(): Promise<NativeSkillItem[]> {
+    const res = await this.httpRequest<{ skills?: NativeSkillItem[] } | NativeSkillItem[]>('GET', '/api/skills')
+    if (Array.isArray(res)) return res
+    return Array.isArray(res?.skills) ? res.skills : []
+  }
+
+  async toggleSkill(name: string, enabled: boolean): Promise<void> {
+    await this.httpRequest('PUT', '/api/skills/toggle', { name, enabled })
+  }
+
+  async readSoulMd(): Promise<string> {
+    return invokeNative<string>('read_soul_md')
+  }
+
+  async writeSoulMd(content: string): Promise<void> {
+    await invokeNative<void>('write_soul_md', { content })
+  }
+
+  async listLocalMemories(projectSlug?: string | null): Promise<LocalMemoryEntry[]> {
+    return invokeNative<LocalMemoryEntry[]>('list_local_memories', { projectSlug: projectSlug ?? null })
+  }
+
+  async appendLocalMemory(scope: 'global' | 'project', note: string, projectSlug?: string | null): Promise<LocalMemoryEntry> {
+    return invokeNative<LocalMemoryEntry>('append_local_memory', { scope, note, projectSlug: projectSlug ?? null })
+  }
+
+  async listArchiveDocs(): Promise<ArchiveDocEntry[]> {
+    return invokeNative<ArchiveDocEntry[]>('list_archive_docs')
+  }
+
+  async readArchiveDoc(name: string): Promise<string> {
+    return invokeNative<string>('read_archive_doc', { name })
+  }
+
+  async saveArchiveDoc(name: string, content: string): Promise<ArchiveDocEntry> {
+    return invokeNative<ArchiveDocEntry>('save_archive_doc', { name, content })
+  }
+
+  async savePastedAttachment(filename: string, base64Data: string): Promise<string> {
+    return invokeNative<string>('save_pasted_attachment', { filename, base64Data })
+  }
+
+  async setMinimizeToTray(enabled: boolean): Promise<boolean> {
+    return invokeNative<boolean>('set_minimize_to_tray', { enabled })
+  }
+
+  async resumeSession(sessionId: string): Promise<string> {
+    const res = await this.request<{ session_id?: string }>('session.resume', { session_id: sessionId })
+    return res.session_id ?? sessionId
+  }
+
+  async submitPrompt(sessionId: string, text: string): Promise<void> {
+    const submissionId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
+    await this.request('prompt.submit', {
+      session_id: sessionId,
+      text,
+      submission_id: submissionId
+    })
+  }
+
+  async interrupt(sessionId: string): Promise<void> {
+    await this.request('session.interrupt', { session_id: sessionId })
+  }
+
+  async respondApproval(sessionId: string, promptId: string, choice: 'once' | 'session' | 'always' | 'deny'): Promise<void> {
+    await this.request('approval.respond', {
+      session_id: sessionId,
+      prompt_id: promptId,
+      choice
+    })
+  }
+}

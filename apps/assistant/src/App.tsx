@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 
 import { ChatView } from './components/ChatView'
 import { Inspector } from './components/Inspector'
-import { type ActiveModal, Modals } from './components/Modals'
+import { type ActiveModal, type ControlCenterTab, Modals } from './components/Modals'
+import { ModelPickerModal } from './components/ModelPickerModal'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import { useAssistantStore } from './store/useAssistantStore'
@@ -10,7 +11,14 @@ import { useAssistantStore } from './store/useAssistantStore'
 export function App() {
   const store = useAssistantStore()
   const [modal, setModal] = useState<ActiveModal>(null)
+  const [settingsTab, setSettingsTab] = useState<ControlCenterTab>('gateway')
+  const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+
+  const openControlCenter = (tab: ControlCenterTab = 'gateway') => {
+    setSettingsTab(tab)
+    setModal('settings')
+  }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -19,6 +27,7 @@ export function App() {
         setModal('command')
       } else if (e.key === 'Escape') {
         setModal(null)
+        setModelPickerOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -26,6 +35,8 @@ export function App() {
   }, [])
 
   const activeTasks = store.sessions.filter(s => s.status === 'running' || s.status === 'waiting')
+  const windowLabel = store.activeSession ? store.activeSession.title : '新会话'
+  const totalMemoryCount = store.localMemories.length > 0 ? store.localMemories.length : store.memories.length
 
   return (
     <div className="app-shell">
@@ -33,18 +44,15 @@ export function App() {
         endpoint={store.activeEndpoint}
         lease={store.lease}
         localGatewayWarm={store.localGatewayWarm}
-        model={store.model}
-        models={store.models}
         theme={store.theme}
         inspectorOpen={store.inspectorOpen}
         activeTasks={activeTasks}
         onSwitchEndpoint={store.switchEndpointIntent}
-        onSelectModel={id => { store.setModel(id); store.notify(`已切换模型为 ${id}`) }}
         onSelectTheme={store.setTheme}
         onToggleInspector={() => store.setInspectorOpen(v => !v)}
         onToggleMobileSidebar={() => setMobileSidebarOpen(v => !v)}
         onOpenCommand={() => setModal('command')}
-        onOpenSettings={() => setModal('settings')}
+        onOpenSettings={() => openControlCenter('gateway')}
         onJumpSession={id => { store.selectSession(id); setMobileSidebarOpen(false) }}
         onApproveTask={store.approveTask}
         onPauseTask={store.pauseTask}
@@ -62,6 +70,7 @@ export function App() {
           deviceFilter={store.deviceFilter}
           onToggleToday={store.toggleTodayTask}
           onJumpSession={id => { store.selectSession(id); setMobileSidebarOpen(false) }}
+          onDeleteSession={store.deleteSession}
           onNewSession={() => { store.selectSession(null); setMobileSidebarOpen(false) }}
           onSearchChange={store.setSearchQuery}
           onToggleGroup={store.toggleGroup}
@@ -70,13 +79,30 @@ export function App() {
 
         <ChatView
           session={store.activeSession}
+          sessions={store.sessions}
           theme={store.theme}
           endpoint={store.activeEndpoint}
           draftEndpoint={store.draftEndpoint}
           lease={store.lease}
+          isStreaming={store.streamingSessionId !== null && store.streamingSessionId === store.activeSessionId}
+          effectiveModel={store.effectiveModel}
+          isWindowModelOverride={store.isWindowModelOverride}
+          effectiveReasoning={store.effectiveReasoning}
+          isWindowReasoningOverride={store.isWindowReasoningOverride}
+          onOpenModelPicker={() => setModelPickerOpen(true)}
+          onSelectReasoning={store.applyReasoningSelection}
+          onOpenControlCenter={openControlCenter}
+          onSavePastedAttachment={store.savePastedAttachment}
+          onSaveArchiveDoc={async (name, content) => {
+            await store.saveArchiveDoc(name, content)
+            store.setInspectorOpen(true)
+            store.setRightMode('workbench')
+            store.setWorkbenchTab('preview')
+          }}
           onToggleDraftEndpoint={() => store.setDraftEndpoint(prev => (prev === 'cloud' ? 'local' : 'cloud'))}
           onTakeoverLease={() => void store.takeoverCloudLease()}
           onSendMessage={store.sendMessage}
+          onInterrupt={store.interruptTurn}
           onOpenArtifact={() => { store.setInspectorOpen(true); store.setRightMode('workbench'); store.setWorkbenchTab('preview') }}
           onApproveBrief={store.approveTask}
           onDeferBrief={store.deferTask}
@@ -90,37 +116,83 @@ export function App() {
           lease={store.lease}
           localGatewayWarm={store.localGatewayWarm}
           persona={store.persona}
-          memoryCount={store.memories.length}
+          memoryCount={totalMemoryCount}
+          nativeSkills={store.nativeSkills}
           skills={store.skills}
           permissions={store.permissions}
-          outlineDoc={store.outlineDoc}
+          archiveDocs={store.archiveDocs}
+          activeDocName={store.activeDocName}
+          activeDocContent={store.activeDocContent}
+          cronJobs={store.cronJobs}
           onChangeRightMode={store.setRightMode}
           onChangeAssistantTab={store.setAssistantTab}
           onChangeWorkbenchTab={store.setWorkbenchTab}
           onOpenPersona={() => setModal('persona')}
           onOpenMemory={() => setModal('memory')}
+          onToggleNativeSkill={store.toggleNativeSkill}
           onToggleSkill={store.toggleSkill}
           onTogglePermission={store.togglePermission}
-          onChangeOutline={store.setOutlineDoc}
-          onSaveOutline={() => store.notify('项目大纲.md 已保存')}
+          onSelectArchiveDoc={store.selectArchiveDoc}
+          onChangeActiveDocContent={store.setActiveDocContent}
+          onSaveActiveDoc={store.saveArchiveDoc}
+          onTriggerCronJob={store.triggerCronJob}
+          onToggleCronJob={store.toggleCronJob}
+          onOpenCronModal={() => openControlCenter('cron')}
         />
       </div>
 
+      <ModelPickerModal
+        open={modelPickerOpen}
+        windowLabel={windowLabel}
+        models={store.models}
+        globalModel={store.globalModel}
+        effectiveModel={store.effectiveModel}
+        isWindowOverride={store.isWindowModelOverride}
+        onClose={() => setModelPickerOpen(false)}
+        onSelectModel={store.applyModelSelection}
+        onResetWindowOverride={store.resetWindowModelOverride}
+        onRefreshModels={store.refreshModels}
+      />
+
       <Modals
         modal={modal}
+        initialSettingsTab={settingsTab}
+        activeSessionTitle={store.activeSession?.title ?? null}
         persona={store.persona}
+        soulMd={store.soulMd}
         memories={store.memories}
+        localMemories={store.localMemories}
+        devices={store.devices}
+        minimizeToTray={store.minimizeToTray}
         hubConfig={store.hubConfig}
+        gatewayConfig={store.gatewayConfig}
+        customEndpoints={store.customEndpoints}
+        rawGatewayConfig={store.rawGatewayConfig}
+        cronJobs={store.cronJobs}
         lease={store.lease}
         onClose={() => setModal(null)}
         onSavePersona={store.savePersona}
+        onSaveSoulMd={store.saveSoulMd}
+        onAppendLocalMemory={store.appendLocalMemory}
         onArchiveMemory={store.archiveMemory}
+        onSaveGatewayConfig={store.saveLocalGatewayConfig}
         onSaveHubConnection={store.saveHubConnection}
+        onLoadControlCenterData={store.loadControlCenterData}
+        onSaveCustomEndpoint={store.saveCustomEndpoint}
+        onDeleteCustomEndpoint={store.deleteCustomEndpoint}
+        onSaveCapabilities={store.saveCapabilities}
+        onCreateCronJob={store.createCronJob}
+        onTriggerCronJob={store.triggerCronJob}
+        onToggleCronJob={store.toggleCronJob}
+        onToggleMinimizeToTray={store.toggleMinimizeToTray}
         onToggleReadOnlyDemo={() => store.setLease(prev => ({ ...prev, readOnly: !prev.readOnly, heldByMe: prev.readOnly }))}
         onRunCommand={cmd => {
           if (cmd === 'main') store.selectSession('main')
           else if (cmd === 'new') { store.selectSession(null); store.setDraftEndpoint('cloud') }
           else if (cmd === 'new-local') { store.selectSession(null); store.setDraftEndpoint('local') }
+          else if (cmd === 'settings-providers') openControlCenter('providers')
+          else if (cmd === 'settings-capabilities') openControlCenter('capabilities')
+          else if (cmd === 'settings-cron') openControlCenter('cron')
           else if (cmd === 'toggle-theme') store.setTheme(prev => (prev === 'dark' ? 'light' : 'dark'))
         }}
       />

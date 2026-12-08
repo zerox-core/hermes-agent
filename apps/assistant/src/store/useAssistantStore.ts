@@ -1,9 +1,23 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
+import {
+  type ArchiveDocEntry,
+  type CustomEndpointPayload,
+  type CustomEndpointRecord,
+  extractMessageText,
+  type HarnessWsEvent,
+  HermesHarnessClient,
+  type LocalMemoryEntry,
+  mapNativeSourceToChannel,
+  type NativeCronJob,
+  type NativeSkillItem,
+  type ReasoningEffort
+} from '../services/hermes-harness'
 import { AssistantTransport } from '../services/transport'
 import type {
   AssistantSession,
   AssistantTab,
+  ChatMessage,
   DeviceId,
   DeviceInfo,
   EndpointKind,
@@ -28,192 +42,142 @@ const INITIAL_MODELS: ModelOption[] = [
 const INITIAL_DEVICES: DeviceInfo[] = [
   { id: 'desktop', label: '桌面', channel: '桌面', detail: '桌面端在线 · 当前设备' },
   { id: 'web', label: '网页', channel: '网页', detail: 'Web 端在线 · 5 分钟前同步' },
-  { id: 'feishu', label: '飞书', channel: '飞书', detail: '飞书异步通道在线 · 09:30 推送' },
-  { id: 'android', label: 'Android', channel: 'Android', detail: 'Android 端在线 · 昨晚 22:18 活跃' }
+  { id: 'feishu', label: '飞书', channel: '飞书', detail: '飞书异步通道在线' },
+  { id: 'android', label: 'Android', channel: 'Android', detail: 'Android 端在线' }
 ]
 
 const INITIAL_TODAY: TodayTask[] = [
-  { id: 't1', text: '09:30 简报已发', done: true, sessionId: 's5' },
-  { id: 't2', text: '14:00 桌面端评审', done: false, sessionId: 's2' },
+  { id: 't1', text: '09:30 简报已发', done: true, sessionId: 'main' },
+  { id: 't2', text: '14:00 桌面端评审', done: false, sessionId: 'main' },
   { id: 't3', text: '18:00 提醒 · 备份', done: false, sessionId: 'main' }
 ]
 
 const INITIAL_MEMORIES: MemoryItem[] = [
   { id: 'm1', source: 'Android', time: '昨晚 22:18', text: '想要一个轻量、低占用的通用个人助手，不拿它做重度编程 IDE。' },
   { id: 'm2', source: '飞书', time: '今天 09:30', text: '每日简报按 08:00 生成草稿，需审批后再推送飞书。' },
-  { id: 'm3', source: '桌面', time: '昨天 16:40', text: '仓库只保留 origin（zerox-core），不加回官方 upstream。' },
-  { id: 'm4', source: '网页', time: '12月2日', text: 'Horizons 风景背景只在新空白会话出现，对话时保持纯净阅读面。' }
+  { id: 'm3', source: '桌面', time: '昨天 16:40', text: '仓库只保留 origin（zerox-core），不加回官方 upstream。' }
 ]
 
-const INITIAL_SESSIONS: AssistantSession[] = [
+const PINNED_MAIN_SESSION: AssistantSession = {
+  id: 'main',
+  pinned: true,
+  group: '主助手',
+  title: '主助手 · 随时问',
+  subtitle: '原生 Hermes Harness 已就绪',
+  status: 'idle',
+  channel: '跨端',
+  endpoint: 'local',
+  messages: []
+}
+
+const DEMO_SESSIONS: AssistantSession[] = [
+  PINNED_MAIN_SESSION,
   {
-    id: 'main',
-    pinned: true,
-    group: '主助手',
-    title: '主助手 · 随时问',
-    subtitle: '与手机 / 飞书 / 网页实时同步',
-    status: 'idle',
-    channel: '跨端',
-    endpoint: 'cloud',
-    messages: [
-      { id: 'm-u1', role: 'user', text: '昨晚在 Android 上记的桌面端轻量化想法，今天接着聊' },
-      {
-        id: 'm-a1',
-        role: 'assistant',
-        tools: [{ name: '衔接主线记忆', detail: '已同步 Android / 飞书 / 网页最新上下文' }],
-        intro: '已经接上了。这是你的跨端主助手线程（main），在手机、飞书或电脑上随时发消息都会连在一起。'
-      }
-    ]
-  },
-  {
-    id: 's1',
+    id: 'demo-1',
     group: 'Hermes 桌面端',
     title: '新项目 · 记忆接续',
-    subtitle: '运行中 · 生成大纲 6...',
-    status: 'running',
-    channel: 'Android',
-    endpoint: 'cloud',
-    messages: [
-      { id: 's1-u1', role: 'user', text: '就按昨晚那个想法，帮我开一个新项目' },
-      {
-        id: 's1-a1',
-        role: 'assistant',
-        tools: [
-          { name: '检索记忆', detail: '命中 12 条 · 含昨晚 Android 的对话' },
-          { name: '读取文件', detail: '方案大纲.md 等 3 个文件' },
-          { name: '生成大纲', detail: '已写入下方文档' }
-        ],
-        intro: '大纲已经按昨晚的想法生成好了，结构是这样的：',
-        bullets: [
-          { lead: '需求梳理', text: '已完成，昨晚确认的范围没有遗漏' },
-          { lead: '原型', text: '进行到 70%，剩布局评审的反馈待并入' },
-          { lead: '开发', text: '25%，等原型定稿后全速推进' }
-        ],
-        note: '文件在右侧面板，点开就能改；要调整顺序直接告诉我。',
-        artifact: {
-          title: '项目大纲',
-          sub: '文档 · 点开在右侧工作台编辑',
-          bars: [
-            { label: '需求梳理', pct: 100 },
-            { label: '原型', pct: 70 },
-            { label: '开发', pct: 25 }
-          ]
-        }
-      }
-    ]
-  },
-  {
-    id: 's2',
-    group: 'Hermes 桌面端',
-    title: '布局评审',
-    subtitle: '运行中 · 整理反馈 35%',
-    status: 'running',
-    channel: '桌面',
-    endpoint: 'cloud',
-    messages: [
-      { id: 's2-u1', role: 'user', text: '把这轮前端布局评审的意见收拢成 3 条优先级最高的问题' },
-      {
-        id: 's2-a1',
-        role: 'assistant',
-        tools: [{ name: '整理评审记录', detail: '汇总桌面端 3 条核心改造点' }],
-        intro: '已按投入产出比排序，建议优先处理这三项：',
-        bullets: [
-          { lead: '端点状态与会话一致', text: '顶栏跟随当前会话归属，不再出现云端/本地状态打架' },
-          { lead: '按需拉起本地网关', text: '纯云端聊天 0 本地 Python 进程，消除冷启动探活等待' },
-          { lead: '压平右栏层级', text: '红蓝卡片直接编辑人设与查记忆，去掉多余重复入口' }
-        ]
-      }
-    ]
-  },
-  {
-    id: 's3',
-    group: 'Hermes 桌面端',
-    title: '文件整理',
-    subtitle: '周一 · 本机隐私会话',
+    subtitle: '浏览器预览模式',
     status: 'idle',
-    channel: '本地',
+    channel: '桌面',
     endpoint: 'local',
     messages: [
-      { id: 's3-u1', role: 'user', text: '帮我归档下载目录里上周的 PDF 和设计稿' },
+      { id: 'd1', role: 'user', text: '介绍一下现在的轻量化 Hermes 助手架构' },
       {
-        id: 's3-a1',
+        id: 'd2',
         role: 'assistant',
-        tools: [{ name: '本地文件扫描', detail: '本地网关执行 · 14 个文件' }],
-        intro: '已按类型整理为「设计稿」「文档」「待清理」三个清单，所有扫描均在本机完成，确认后再执行移动。'
+        tools: [{ name: '原生 Harness', detail: '在 Tauri 桌面壳中自动直连本地 Hermes Gateway' }],
+        intro: '在原生桌面壳中启动后，将自动加载 F:\\hermes 的真实历史会话、模型目录、工具调用流与实时审批。'
       }
-    ]
-  },
-  {
-    id: 's4',
-    group: '博客 · 小书店',
-    title: '博客草稿',
-    subtitle: '昨天 · 已休眠，点开恢复',
-    status: 'suspended',
-    channel: '网页',
-    endpoint: 'cloud',
-    messages: [
-      { id: 's4-u1', role: 'user', text: '帮我润色这篇关于个人 AI 助手工作流的小文开头' },
-      { id: 's4-a1', role: 'assistant', intro: '已从云端恢复草稿，建议把开头压缩成两句更有画面感的日常场景切入。' }
-    ]
-  },
-  {
-    id: 's5',
-    group: '博客 · 小书店',
-    title: '每日简报',
-    subtitle: '等待审批 · 定时 08:00',
-    status: 'waiting',
-    channel: '飞书',
-    endpoint: 'cloud',
-    messages: [
-      { id: 's5-u1', role: 'user', text: '明早 08:00 的简报发飞书前先给我过一眼标题' },
-      {
-        id: 's5-a1',
-        role: 'assistant',
-        tools: [{ name: '生成飞书简报草稿', detail: '等待你的审批确认' }],
-        intro: '明早 08:00 的飞书简报已准备好，确认无误可直接一键批准发出：',
-        approval: {
-          id: 'apr_brief',
-          title: '推送「今日重点简报」到飞书',
-          preview: '1. 14:00 桌面端交互评审（含 6 项逻辑优化清单）\n2. Hermes 轻量化前端已定稿\n3. 18:00 提醒执行本地文件备份',
-          status: 'pending'
-        }
-      }
-    ]
-  },
-  {
-    id: 's6',
-    group: '博客 · 小书店',
-    title: '日程整理',
-    subtitle: '已暂停',
-    status: 'paused',
-    channel: '飞书',
-    endpoint: 'cloud',
-    messages: [
-      { id: 's6-u1', role: 'user', text: '把本周零散的飞书会议纪要归成一张待办清单' },
-      { id: 's6-a1', role: 'assistant', intro: '该任务当前已暂停，随时发消息即可继续。' }
-    ]
-  },
-  {
-    id: 's7',
-    group: '个人助理',
-    title: '周末旅行备忘',
-    subtitle: '昨天 · 已同步',
-    status: 'idle',
-    channel: 'Android',
-    endpoint: 'cloud',
-    messages: [
-      { id: 's7-u1', role: 'user', text: '记一下周末出发要带的东西：充电宝、护照、降噪耳机' },
-      { id: 's7-a1', role: 'assistant', intro: '已写入跨端记忆并同步到手机端，出发前 2 小时提醒你。' }
     ]
   }
 ]
 
 const transport = new AssistantTransport()
+const harness = new HermesHarnessClient()
+const SESSION_MODELS_STORAGE_KEY = 'hermes_assistant_session_models_v1'
+const SESSION_REASONING_STORAGE_KEY = 'hermes_assistant_session_reasoning_v1'
+
+interface ModelSelection {
+  provider: string
+  model: string
+}
+
+function loadSessionReasoningOverrides(): Record<string, ReasoningEffort> {
+  try {
+    const raw = window.localStorage.getItem(SESSION_REASONING_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, ReasoningEffort>
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function persistSessionReasoningOverrides(map: Record<string, ReasoningEffort>): void {
+  try {
+    window.localStorage.setItem(SESSION_REASONING_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function loadSessionModelOverrides(): Record<string, ModelSelection> {
+  try {
+    const raw = window.localStorage.getItem(SESSION_MODELS_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, ModelSelection>
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function persistSessionModelOverrides(map: Record<string, ModelSelection>): void {
+  try {
+    window.localStorage.setItem(SESSION_MODELS_STORAGE_KEY, JSON.stringify(map))
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function useAssistantStore() {
   const [theme, setTheme] = useState<ThemeMode>('dark')
-  const [draftEndpoint, setDraftEndpoint] = useState<EndpointKind>('cloud')
-  const [model, setModel] = useState<string>(INITIAL_MODELS[0].id)
+  const [draftEndpoint, setDraftEndpoint] = useState<EndpointKind>('local')
+  const [models, setModels] = useState<ModelOption[]>(INITIAL_MODELS)
+  const [globalModel, setGlobalModel] = useState<ModelSelection>({
+    provider: INITIAL_MODELS[0].provider,
+    model: INITIAL_MODELS[0].model
+  })
+  const [sessionModelOverrides, setSessionModelOverrides] = useState<Record<string, ModelSelection>>(() =>
+    loadSessionModelOverrides()
+  )
+  const [draftModelOverride, setDraftModelOverride] = useState<ModelSelection | null>(null)
+  const [globalReasoning, setGlobalReasoning] = useState<ReasoningEffort>('default')
+  const [sessionReasoningOverrides, setSessionReasoningOverrides] = useState<Record<string, ReasoningEffort>>(() =>
+    loadSessionReasoningOverrides()
+  )
+  const [draftReasoningOverride, setDraftReasoningOverride] = useState<ReasoningEffort | null>(null)
+  const [customEndpoints, setCustomEndpoints] = useState<CustomEndpointRecord[]>([])
+  const [rawGatewayConfig, setRawGatewayConfig] = useState<Record<string, unknown>>({})
+  const [cronJobs, setCronJobs] = useState<NativeCronJob[]>([])
+  const [soulMd, setSoulMd] = useState('')
+  const [localMemories, setLocalMemories] = useState<LocalMemoryEntry[]>([])
+  const [nativeSkills, setNativeSkills] = useState<NativeSkillItem[]>([])
+  const [archiveDocs, setArchiveDocs] = useState<ArchiveDocEntry[]>([])
+  const [activeDocName, setActiveDocName] = useState('每日复盘.md')
+  const [activeDocContent, setActiveDocContent] = useState('# 每日复盘\n\n在右侧资料库可随时新建、编辑、预览 Markdown 与 HTML 报告。')
+  const [minimizeToTray, setMinimizeToTrayState] = useState(true)
+  const [gatewayConfig, setGatewayConfig] = useState<{
+    hermesHome: string
+    launcherPath: string
+    apiOrigin: string | null
+    running: boolean
+  }>({
+    hermesHome: 'F:\\hermes',
+    launcherPath: 'F:\\hermes\\bin\\hermes.exe',
+    apiOrigin: null,
+    running: false
+  })
   const [inspectorOpen, setInspectorOpen] = useState(true)
   const [rightMode, setRightMode] = useState<RightPanelMode>('assistant')
   const [assistantTab, setAssistantTab] = useState<AssistantTab>('identity')
@@ -221,8 +185,8 @@ export function useAssistantStore() {
   const [deviceFilter, setDeviceFilter] = useState<DeviceId | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
-  const [activeSessionId, setActiveSessionId] = useState<string | null>('s1')
-  const [sessions, setSessions] = useState<AssistantSession[]>(INITIAL_SESSIONS)
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [sessions, setSessions] = useState<AssistantSession[]>(DEMO_SESSIONS)
   const [todayTasks, setTodayTasks] = useState<TodayTask[]>(INITIAL_TODAY)
   const [memories, setMemories] = useState<MemoryItem[]>(INITIAL_MEMORIES)
   const [persona, setPersona] = useState<PersonaConfig>({
@@ -243,9 +207,7 @@ export function useAssistantStore() {
     crossMemory: true,
     autoBrief: false
   })
-  const [outlineDoc, setOutlineDoc] = useState(
-    '# 项目大纲\n\n## 1. 需求梳理（100%）\n- 轻量、低占用、通用个人助手定位\n- 四端记忆与配置互通（桌面 / 网页 / 飞书 / Android）\n\n## 2. 原型定稿（70%）\n- 暖炭黑 + 陶土橙 + Apple 蓝色重点\n- 顶栏端点跟随会话真实归属，不状态打架\n\n## 3. 开发推进（25%）\n- 独立前端 + Tauri 2 轻壳，不破坏生产后端'
-  )
+  const [outlineDoc, setOutlineDoc] = useState('# 项目大纲\n\n原生 Hermes Harness 已接通。')
   const [hubConfig, setHubConfig] = useState<HubConnectionConfig>({
     baseUrl: '',
     configured: false,
@@ -260,16 +222,222 @@ export function useAssistantStore() {
     lastError: null
   })
   const [localGatewayWarm, setLocalGatewayWarm] = useState(false)
+  const [harnessConnected, setHarnessConnected] = useState(false)
+  const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+
+  const runtimeMapRef = useRef<Map<string, string>>(new Map())
 
   const notify = useCallback((message: string) => {
     setToast(message)
-    window.setTimeout(() => setToast(prev => (prev === message ? null : prev)), 2400)
+    window.setTimeout(() => setToast(prev => (prev === message ? null : prev)), 2600)
   }, [])
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
   }, [theme])
+
+  const refreshNativeSessions = useCallback(async () => {
+    if (!harness.isAvailable()) return
+    const list = await harness.listSessions(200)
+    const mapped: AssistantSession[] = list.map(row => ({
+      id: row.id,
+      group: row.cwd ? row.cwd.split(/[\\/]/).filter(Boolean).pop() || 'Hermes 会话' : 'Hermes 会话',
+      title: row.title?.trim() || `会话 ${row.id.slice(0, 8)}`,
+      subtitle: row.last_active
+        ? new Date(row.last_active * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+        : '近期会话',
+      status: 'idle',
+      channel: mapNativeSourceToChannel(row.source),
+      endpoint: 'local',
+      lastActive: row.last_active ?? null,
+      messages: []
+    }))
+    setSessions([PINNED_MAIN_SESSION, ...mapped])
+  }, [])
+
+  // Subscribe to real-time native Hermes Gateway WebSocket events
+  useEffect(() => {
+    if (!harness.isAvailable()) return
+
+    const unsub = harness.onEvent((event: HarnessWsEvent) => {
+      const sid = event.session_id
+      if (!sid) return
+      const payload = event.payload ?? {}
+
+      // Resolve which UI session id maps to this runtime session id
+      let uiId = sid
+      for (const [k, v] of runtimeMapRef.current.entries()) {
+        if (v === sid) {
+          uiId = k
+          break
+        }
+      }
+
+      if (event.type === 'message.start') {
+        setStreamingSessionId(uiId)
+        setSessions(prev =>
+          prev.map(s =>
+            s.id === uiId
+              ? {
+                  ...s,
+                  status: 'running',
+                  subtitle: '生成中…',
+                  messages: [...s.messages, { id: `stream_${Date.now()}`, role: 'assistant', intro: '', tools: [] }]
+                }
+              : s
+          )
+        )
+        return
+      }
+
+      if (event.type === 'message.delta') {
+        const delta = typeof payload.text === 'string' ? payload.text : ''
+        if (!delta) return
+        setSessions(prev =>
+          prev.map(s => {
+            if (s.id !== uiId) return s
+            const msgs = [...s.messages]
+            const last = msgs[msgs.length - 1]
+            if (last && last.role === 'assistant') {
+              msgs[msgs.length - 1] = { ...last, intro: (last.intro ?? '') + delta }
+            } else {
+              msgs.push({ id: `stream_${Date.now()}`, role: 'assistant', intro: delta, tools: [] })
+            }
+            return { ...s, messages: msgs }
+          })
+        )
+        return
+      }
+
+      if (event.type === 'tool.start' || event.type === 'tool.complete') {
+        const name = typeof payload.name === 'string' ? payload.name : 'tool'
+        const detail = event.type === 'tool.start' ? '执行中…' : '已完成'
+        setSessions(prev =>
+          prev.map(s => {
+            if (s.id !== uiId) return s
+            const msgs = [...s.messages]
+            const last = msgs[msgs.length - 1]
+            if (last && last.role === 'assistant') {
+              const tools = [...(last.tools ?? [])]
+              const idx = tools.findIndex(t => t.name === name && t.detail === '执行中…')
+              if (idx >= 0) tools[idx] = { name, detail }
+              else tools.push({ name, detail })
+              msgs[msgs.length - 1] = { ...last, tools }
+            }
+            return { ...s, messages: msgs }
+          })
+        )
+        return
+      }
+
+      if (event.type === 'approval.request') {
+        const promptId = String(payload.prompt_id ?? payload.request_id ?? `apr_${Date.now()}`)
+        const cmdText = String(payload.command ?? payload.description ?? '请求执行本机操作')
+        setSessions(prev =>
+          prev.map(s => {
+            if (s.id !== uiId) return s
+            const msgs = [...s.messages]
+            const last = msgs[msgs.length - 1]
+            const approval = {
+              id: promptId,
+              title: 'Hermes 工具执行审批',
+              preview: cmdText,
+              status: 'pending' as const
+            }
+            if (last && last.role === 'assistant') {
+              msgs[msgs.length - 1] = { ...last, approval }
+            } else {
+              msgs.push({ id: `apr_${Date.now()}`, role: 'assistant', intro: '需要你的确认：', approval })
+            }
+            return { ...s, status: 'waiting', subtitle: '等待审批', messages: msgs }
+          })
+        )
+        return
+      }
+
+      if (event.type === 'message.complete') {
+        const finalText = typeof payload.text === 'string' ? payload.text : ''
+        setStreamingSessionId(prev => (prev === uiId ? null : prev))
+        setSessions(prev =>
+          prev.map(s => {
+            if (s.id !== uiId) return s
+            const msgs = [...s.messages]
+            const last = msgs[msgs.length - 1]
+            if (last && last.role === 'assistant' && finalText) {
+              msgs[msgs.length - 1] = { ...last, intro: finalText }
+            }
+            return { ...s, status: 'idle', subtitle: '刚刚', messages: msgs }
+          })
+        )
+      }
+    })
+
+    // Boot native Hermes Gateway harness automatically inside Tauri
+    void (async () => {
+      try {
+        const st = await harness.ensureGateway(false)
+        setLocalGatewayWarm(true)
+        setGatewayConfig(prev => ({ ...prev, apiOrigin: st.apiOrigin, running: st.running, launcherPath: st.launcherPath }))
+        const gwCfg = await harness.getLocalGatewayConfig().catch(() => null)
+        if (gwCfg) setGatewayConfig(gwCfg)
+        await harness.connect()
+        setHarnessConnected(true)
+        const [modelInfo, modelOpts, loadedSoul, loadedMems, loadedSkills, loadedDocs, loadedCron] = await Promise.all([
+          harness.getModelInfo().catch(() => null),
+          harness.getModelOptions().catch(() => []),
+          harness.readSoulMd().catch(() => ''),
+          harness.listLocalMemories(null).catch(() => []),
+          harness.listSkills().catch(() => []),
+          harness.listArchiveDocs().catch(() => []),
+          harness.listCronJobs().catch(() => []),
+          refreshNativeSessions()
+        ])
+        if (loadedSoul) setSoulMd(loadedSoul)
+        if (Array.isArray(loadedMems)) setLocalMemories(loadedMems)
+        if (Array.isArray(loadedSkills)) setNativeSkills(loadedSkills)
+        if (Array.isArray(loadedDocs) && loadedDocs.length > 0) {
+          setArchiveDocs(loadedDocs)
+          setActiveDocName(loadedDocs[0].name)
+          const firstContent = await harness.readArchiveDoc(loadedDocs[0].name).catch(() => '')
+          if (firstContent) setActiveDocContent(firstContent)
+        }
+        if (Array.isArray(loadedCron) && loadedCron.length > 0) {
+          setCronJobs(loadedCron)
+          setTodayTasks(
+            loadedCron.slice(0, 4).map(j => ({
+              id: j.id,
+              text: `${j.name || j.id} (${j.schedule || '定时'})`,
+              done: Boolean(j.last_status === 'ok' || j.last_status === 'completed'),
+              sessionId: 'main'
+            }))
+          )
+        }
+        if (Array.isArray(modelOpts) && modelOpts.length > 0) {
+          const mappedOpts: ModelOption[] = modelOpts
+            .filter(o => o.model && o.provider)
+            .map(o => ({
+              id: `${o.provider}/${o.model}`,
+              provider: o.provider!,
+              model: o.model!,
+              desc: o.provider!
+            }))
+          if (mappedOpts.length > 0) setModels(mappedOpts)
+        }
+        if (modelInfo?.model) {
+          setGlobalModel({
+            provider: modelInfo.provider ?? '',
+            model: modelInfo.model
+          })
+        }
+        notify(`原生 Hermes 网关已连接 (${st.apiOrigin ?? 'ready'})`)
+      } catch (err) {
+        notify(`连接本地网关失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    })()
+
+    return unsub
+  }, [notify, refreshNativeSessions])
 
   useEffect(() => {
     void transport.hub.getConnection().then(cfg => {
@@ -283,54 +451,81 @@ export function useAssistantStore() {
     })
   }, [])
 
+  useEffect(() => {
+    if (!hubConfig.configured) return
+    const timer = window.setInterval(() => {
+      void transport.hub.getLeaseStatus('main').then(setLease).catch(() => undefined)
+    }, 30_000)
+    return () => window.clearInterval(timer)
+  }, [hubConfig.configured])
+
   const activeSession = useMemo(
     () => sessions.find(s => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId]
   )
 
+  useEffect(() => {
+    if (!harness.isAvailable()) return
+    const slug = activeSession && activeSession.id !== 'main' ? activeSession.group || activeSession.id : null
+    void harness.listLocalMemories(slug).then(setLocalMemories).catch(() => undefined)
+  }, [activeSession])
+
   const activeEndpoint: EndpointKind = activeSession ? activeSession.endpoint : draftEndpoint
 
-  const selectSession = useCallback((id: string | null) => {
-    setActiveSessionId(id)
-    if (!id) return
-    setSessions(prev =>
-      prev.map(s => {
-        if (s.id !== id) return s
-        if (s.endpoint === 'local') {
-          setLocalGatewayWarm(true)
-          void transport.gateway.ensureReady()
+  const currentWindowOverride: ModelSelection | null = activeSessionId
+    ? sessionModelOverrides[activeSessionId] ?? null
+    : draftModelOverride
+  const effectiveModel: ModelSelection = currentWindowOverride ?? globalModel
+  const isWindowModelOverride = currentWindowOverride !== null
+
+  const currentReasoningOverride: ReasoningEffort | null = activeSessionId
+    ? sessionReasoningOverrides[activeSessionId] ?? null
+    : draftReasoningOverride
+  const effectiveReasoning: ReasoningEffort = currentReasoningOverride ?? globalReasoning
+  const isWindowReasoningOverride = currentReasoningOverride !== null && currentReasoningOverride !== 'default'
+
+  const selectSession = useCallback(
+    (id: string | null) => {
+      setActiveSessionId(id)
+      if (!id || id === 'main' || !harness.isAvailable()) return
+
+      void (async () => {
+        try {
+          const rows = await harness.getSessionMessages(id)
+          const parsed: ChatMessage[] = rows
+            .filter(r => r.role === 'user' || r.role === 'assistant')
+            .map((r, idx) => ({
+              id: String(r.id ?? `${id}_${idx}`),
+              role: r.role === 'user' ? 'user' : 'assistant',
+              text: r.role === 'user' ? extractMessageText(r.content) : undefined,
+              intro: r.role === 'assistant' ? extractMessageText(r.content) : undefined
+            }))
+          setSessions(prev => prev.map(s => (s.id === id ? { ...s, messages: parsed } : s)))
+          const rtId = await harness.resumeSession(id)
+          runtimeMapRef.current.set(id, rtId)
+          const savedOverride = sessionModelOverrides[id]
+          if (savedOverride) {
+            await harness.setSessionModel(rtId, savedOverride.provider, savedOverride.model).catch(() => undefined)
+          }
+        } catch (err) {
+          notify(`加载会话失败：${err instanceof Error ? err.message : String(err)}`)
         }
-        if (s.status === 'suspended') {
-          return { ...s, status: 'idle', subtitle: '已从云端恢复' }
-        }
-        return s
-      })
-    )
-  }, [])
+      })()
+    },
+    [notify, sessionModelOverrides]
+  )
 
   const switchEndpointIntent = useCallback(
     (target: EndpointKind) => {
       if (!activeSession) {
         setDraftEndpoint(target)
-        if (target === 'local') {
-          setLocalGatewayWarm(true)
-          void transport.gateway.ensureReady()
-        }
-        notify(target === 'local' ? '新会话已切为本地隐私模式' : '新会话已切回云端同步模式')
+        notify(target === 'local' ? '新会话已切为原生本地 Hermes' : '新会话已切为云端 Hub')
         return
       }
       if (activeSession.endpoint === target) return
       setActiveSessionId(null)
       setDraftEndpoint(target)
-      if (target === 'local') {
-        setLocalGatewayWarm(true)
-        void transport.gateway.ensureReady()
-      }
-      notify(
-        target === 'local'
-          ? '已为你开启本地隐私新会话（原云端会话保持不变）'
-          : '已为你开启云端同步新会话（原本地会话保持不变）'
-      )
+      notify(target === 'local' ? '已开启本地 Hermes 新会话' : '已开启云端 Hub 新会话')
     },
     [activeSession, notify]
   )
@@ -340,78 +535,139 @@ export function useAssistantStore() {
       const content = rawText.trim()
       if (!content) return
 
-      const targetSessionId = activeSession ? activeSession.id : `s_${Date.now()}`
-      const targetEndpoint = activeEndpoint
+      // Native Hermes Harness live path (Tauri desktop)
+      if (harness.isAvailable() && activeEndpoint === 'local') {
+        try {
+          let uiSessionId = activeSession?.id ?? null
+          let runtimeId = uiSessionId ? runtimeMapRef.current.get(uiSessionId) : undefined
 
+          if (!uiSessionId || uiSessionId === 'main' || !runtimeId) {
+            const overrideForNew = uiSessionId ? sessionModelOverrides[uiSessionId] : draftModelOverride
+            const reasoningForNew = uiSessionId ? sessionReasoningOverrides[uiSessionId] : draftReasoningOverride
+            const created = await harness.createSession({
+              model: overrideForNew?.model,
+              provider: overrideForNew?.provider,
+              reasoningEffort: reasoningForNew ?? undefined
+            })
+            runtimeId = created.sessionId
+            if (!uiSessionId) {
+              uiSessionId = created.storedSessionId
+              if (draftModelOverride) {
+                const nextOverrides = { ...sessionModelOverrides, [uiSessionId]: draftModelOverride }
+                setSessionModelOverrides(nextOverrides)
+                persistSessionModelOverrides(nextOverrides)
+                setDraftModelOverride(null)
+              }
+              if (draftReasoningOverride) {
+                const nextR = { ...sessionReasoningOverrides, [uiSessionId]: draftReasoningOverride }
+                setSessionReasoningOverrides(nextR)
+                persistSessionReasoningOverrides(nextR)
+                setDraftReasoningOverride(null)
+              }
+              const newSess: AssistantSession = {
+                id: uiSessionId,
+                group: 'Hermes 会话',
+                title: content.slice(0, 16),
+                subtitle: '思考中…',
+                status: 'running',
+                channel: '桌面',
+                endpoint: 'local',
+                messages: [{ id: `u_${Date.now()}`, role: 'user', text: content }]
+              }
+              runtimeMapRef.current.set(uiSessionId, runtimeId)
+              setSessions(prev => [prev[0], newSess, ...prev.slice(1)])
+              setActiveSessionId(uiSessionId)
+            } else {
+              runtimeMapRef.current.set(uiSessionId, runtimeId)
+              setSessions(prev =>
+                prev.map(s =>
+                  s.id === uiSessionId
+                    ? { ...s, status: 'running', subtitle: '思考中…', messages: [...s.messages, { id: `u_${Date.now()}`, role: 'user', text: content }] }
+                    : s
+                )
+              )
+            }
+          } else {
+            setSessions(prev =>
+              prev.map(s =>
+                s.id === uiSessionId
+                  ? { ...s, status: 'running', subtitle: '思考中…', messages: [...s.messages, { id: `u_${Date.now()}`, role: 'user', text: content }] }
+                  : s
+              )
+            )
+          }
+
+          setStreamingSessionId(uiSessionId)
+          await harness.submitPrompt(runtimeId, content)
+          return
+        } catch (err) {
+          setStreamingSessionId(null)
+          notify(`发送失败：${err instanceof Error ? err.message : String(err)}`)
+          return
+        }
+      }
+
+      // Fallback / Cloud Hub path
+      const targetSessionId = activeSession ? activeSession.id : `s_${Date.now()}`
       const result = await transport.sendMessage({
         sessionId: targetSessionId,
-        endpoint: targetEndpoint,
+        endpoint: activeEndpoint,
         content,
         lease
       })
-
       if (!result.ok) {
         notify(result.error ?? '发送失败')
         return
       }
-
-      if (targetEndpoint === 'local') {
-        setLocalGatewayWarm(true)
-      }
-
-      const userMsg = { id: `u_${Date.now()}`, role: 'user' as const, text: content }
-      const assistantMsg = {
-        id: `a_${Date.now() + 1}`,
-        role: 'assistant' as const,
-        tools:
-          targetEndpoint === 'cloud'
-            ? [
-                { name: '检索跨端记忆', detail: '已关联云端 Hub 上下文' },
-                { name: '生成回复', detail: `${model} · 云端` }
-              ]
-            : [{ name: '本地网关执行', detail: '本机隐私会话 · 0 云端上传' }],
-        intro: result.reply ?? '已处理。'
-      }
-
+      const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: 'user', text: content }
+      const assistantMsg: ChatMessage = { id: `a_${Date.now() + 1}`, role: 'assistant', intro: result.reply ?? '已处理。' }
       if (!activeSession) {
         const created: AssistantSession = {
           id: targetSessionId,
           group: '个人助理',
           title: content.slice(0, 14),
-          subtitle: targetEndpoint === 'cloud' ? '刚刚 · 已同步' : '刚刚 · 本机隐私',
+          subtitle: '刚刚',
           status: 'idle',
-          channel: targetEndpoint === 'cloud' ? '桌面' : '本地',
-          endpoint: targetEndpoint,
+          channel: activeEndpoint === 'cloud' ? '桌面' : '本地',
+          endpoint: activeEndpoint,
           messages: [userMsg, assistantMsg]
         }
         setSessions(prev => [prev[0], created, ...prev.slice(1)])
         setActiveSessionId(targetSessionId)
       } else {
         setSessions(prev =>
-          prev.map(s =>
-            s.id === activeSession.id
-              ? {
-                  ...s,
-                  subtitle: targetEndpoint === 'cloud' ? '刚刚 · 已同步' : '刚刚 · 本机隐私',
-                  messages: [...s.messages, userMsg, assistantMsg]
-                }
-              : s
-          )
+          prev.map(s => (s.id === activeSession.id ? { ...s, messages: [...s.messages, userMsg, assistantMsg] } : s))
         )
       }
     },
-    [activeSession, activeEndpoint, lease, model, notify]
+    [activeSession, activeEndpoint, draftModelOverride, draftReasoningOverride, lease, notify, sessionModelOverrides, sessionReasoningOverrides]
   )
+
+  const interruptTurn = useCallback(async () => {
+    if (!streamingSessionId) return
+    const runtimeId = runtimeMapRef.current.get(streamingSessionId)
+    if (runtimeId && harness.isAvailable()) {
+      await harness.interrupt(runtimeId).catch(() => undefined)
+    }
+    setStreamingSessionId(null)
+    notify('已中断当前生成')
+  }, [streamingSessionId, notify])
 
   const approveTask = useCallback(
     (sessionId: string) => {
+      const target = sessions.find(s => s.id === sessionId)
+      const pendingApr = target?.messages.find(m => m.approval?.status === 'pending')?.approval
+      const runtimeId = runtimeMapRef.current.get(sessionId)
+      if (pendingApr && runtimeId && harness.isAvailable()) {
+        void harness.respondApproval(runtimeId, pendingApr.id, 'once')
+      }
       setSessions(prev =>
         prev.map(s =>
           s.id === sessionId
             ? {
                 ...s,
                 status: 'idle',
-                subtitle: '已批准 · 明早 08:00 发送',
+                subtitle: '已批准执行',
                 messages: s.messages.map(m =>
                   m.approval ? { ...m, approval: { ...m.approval, status: 'approved' } } : m
                 )
@@ -419,20 +675,26 @@ export function useAssistantStore() {
             : s
         )
       )
-      notify('已批准飞书简报，将在 08:00 准时发出')
+      notify('已批准操作')
     },
-    [notify]
+    [sessions, notify]
   )
 
   const deferTask = useCallback(
     (sessionId: string) => {
+      const target = sessions.find(s => s.id === sessionId)
+      const pendingApr = target?.messages.find(m => m.approval?.status === 'pending')?.approval
+      const runtimeId = runtimeMapRef.current.get(sessionId)
+      if (pendingApr && runtimeId && harness.isAvailable()) {
+        void harness.respondApproval(runtimeId, pendingApr.id, 'deny')
+      }
       setSessions(prev =>
         prev.map(s =>
           s.id === sessionId
             ? {
                 ...s,
-                status: 'paused',
-                subtitle: '已暂缓发送',
+                status: 'idle',
+                subtitle: '已拒绝/暂缓',
                 messages: s.messages.map(m =>
                   m.approval ? { ...m, approval: { ...m.approval, status: 'deferred' } } : m
                 )
@@ -440,17 +702,15 @@ export function useAssistantStore() {
             : s
         )
       )
-      notify('已暂缓本次推送')
+      notify('已拒绝该操作')
     },
-    [notify]
+    [sessions, notify]
   )
 
   const pauseTask = useCallback(
     (sessionId: string) => {
-      setSessions(prev =>
-        prev.map(s => (s.id === sessionId ? { ...s, status: 'paused', subtitle: '已暂停' } : s))
-      )
-      notify('已暂停该后台任务')
+      setSessions(prev => prev.map(s => (s.id === sessionId ? { ...s, status: 'paused', subtitle: '已暂停' } : s)))
+      notify('已暂停该任务')
     },
     [notify]
   )
@@ -468,7 +728,7 @@ export function useAssistantStore() {
         await transport.hub.savePersona(next)
         notify('人设已更新并同步至云端 Hub')
       } catch {
-        notify('人设已在本地更新（未连接 Hub）')
+        notify('人设已在本地更新')
       }
     },
     [notify]
@@ -478,21 +738,480 @@ export function useAssistantStore() {
     async (input: { baseUrl: string; token?: string; deviceName?: string }) => {
       const saved = await transport.hub.saveConnection(input)
       setHubConfig(saved)
-      notify(saved.configured ? 'Hub 连接已保存' : '已切换为演示模式')
+      notify(saved.configured ? 'Hub 连接已保存' : '已清除 Hub 配置')
     },
     [notify]
   )
 
+  const saveLocalGatewayConfig = useCallback(
+    async (hermesHome: string, launcherPath: string) => {
+      if (!harness.isAvailable()) {
+        setGatewayConfig(prev => ({ ...prev, hermesHome, launcherPath }))
+        notify('浏览器预览模式下已记录路径（请在桌面窗口中使用真实网关）')
+        return
+      }
+      const st = await harness.saveLocalGatewayConfig(hermesHome, launcherPath)
+      setLocalGatewayWarm(st.running)
+      setGatewayConfig({
+        hermesHome,
+        launcherPath: st.launcherPath,
+        apiOrigin: st.apiOrigin,
+        running: st.running
+      })
+      await harness.connect()
+      setHarnessConnected(true)
+      await refreshNativeSessions()
+      notify(`本地网关已重连 (${st.apiOrigin ?? 'ready'})`)
+    },
+    [notify, refreshNativeSessions]
+  )
+
+  const applyModelSelection = useCallback(
+    async (choice: ModelSelection, scope: 'window' | 'global') => {
+      if (scope === 'global') {
+        setGlobalModel(choice)
+        if (harness.isAvailable()) {
+          try {
+            await harness.setGlobalModel(choice.provider, choice.model)
+            notify(`已设为全局默认模型：${choice.model}`)
+            return
+          } catch (err) {
+            notify(`全局模型切换失败：${err instanceof Error ? err.message : String(err)}`)
+            return
+          }
+        }
+        notify(`已设为全局默认模型：${choice.model}`)
+        return
+      }
+
+      // Window / session-level override
+      if (!activeSessionId) {
+        setDraftModelOverride(choice)
+        notify(`当前新窗口已指定模型：${choice.model}`)
+        return
+      }
+
+      const nextOverrides = { ...sessionModelOverrides, [activeSessionId]: choice }
+      setSessionModelOverrides(nextOverrides)
+      persistSessionModelOverrides(nextOverrides)
+
+      const runtimeId = runtimeMapRef.current.get(activeSessionId)
+      if (runtimeId && harness.isAvailable()) {
+        try {
+          await harness.setSessionModel(runtimeId, choice.provider, choice.model)
+          notify(`当前窗口已切换为：${choice.model}`)
+          return
+        } catch (err) {
+          notify(`窗口模型切换失败：${err instanceof Error ? err.message : String(err)}`)
+          return
+        }
+      }
+      notify(`当前窗口已配置专属模型：${choice.model}`)
+    },
+    [activeSessionId, notify, sessionModelOverrides]
+  )
+
+  const resetWindowModelOverride = useCallback(async () => {
+    if (!activeSessionId) {
+      setDraftModelOverride(null)
+      notify(`已恢复跟随全局默认（${globalModel.model}）`)
+      return
+    }
+    const nextOverrides = { ...sessionModelOverrides }
+    delete nextOverrides[activeSessionId]
+    setSessionModelOverrides(nextOverrides)
+    persistSessionModelOverrides(nextOverrides)
+
+    const runtimeId = runtimeMapRef.current.get(activeSessionId)
+    if (runtimeId && harness.isAvailable()) {
+      await harness.resetSessionModel(runtimeId).catch(() => undefined)
+    }
+    notify(`当前窗口已恢复跟随全局默认（${globalModel.model}）`)
+  }, [activeSessionId, globalModel.model, notify, sessionModelOverrides])
+
+  const refreshModels = useCallback(async () => {
+    if (!harness.isAvailable()) {
+      notify('浏览器预览模式使用演示模型列表')
+      return
+    }
+    try {
+      const [info, opts] = await Promise.all([
+        harness.getModelInfo().catch(() => null),
+        harness.getModelOptions(true)
+      ])
+      if (Array.isArray(opts) && opts.length > 0) {
+        setModels(
+          opts
+            .filter(o => o.model && o.provider)
+            .map(o => ({
+              id: `${o.provider}/${o.model}`,
+              provider: o.provider!,
+              model: o.model!,
+              desc: o.provider!
+            }))
+        )
+      }
+      if (info?.model) {
+        setGlobalModel({ provider: info.provider ?? '', model: info.model })
+      }
+      notify(`已刷新模型目录（共 ${opts.length} 个模型）`)
+    } catch (err) {
+      notify(`刷新模型失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }, [notify])
+
+  const applyReasoningSelection = useCallback(
+    async (effort: ReasoningEffort, scope: 'window' | 'global') => {
+      if (scope === 'global' && effort !== 'default') {
+        setGlobalReasoning(effort)
+        if (harness.isAvailable()) {
+          try {
+            await harness.setGlobalReasoning(effort)
+            notify(`已设全局默认推理强度：${effort}`)
+            return
+          } catch (err) {
+            notify(`全局推理强度设置失败：${err instanceof Error ? err.message : String(err)}`)
+            return
+          }
+        }
+        notify(`已设全局默认推理强度：${effort}`)
+        return
+      }
+
+      if (!activeSessionId) {
+        setDraftReasoningOverride(effort === 'default' ? null : effort)
+        notify(effort === 'default' ? '当前新窗口已恢复默认推理强度' : `当前新窗口推理强度：${effort}`)
+        return
+      }
+
+      const next = { ...sessionReasoningOverrides }
+      if (effort === 'default') delete next[activeSessionId]
+      else next[activeSessionId] = effort
+      setSessionReasoningOverrides(next)
+      persistSessionReasoningOverrides(next)
+
+      const runtimeId = runtimeMapRef.current.get(activeSessionId)
+      if (runtimeId && harness.isAvailable()) {
+        try {
+          await harness.setSessionReasoning(runtimeId, effort)
+          notify(`当前窗口推理强度已切换为：${effort}`)
+          return
+        } catch (err) {
+          notify(`窗口推理强度切换失败：${err instanceof Error ? err.message : String(err)}`)
+          return
+        }
+      }
+      notify(effort === 'default' ? '当前窗口已恢复跟随默认推理强度' : `当前窗口推理强度：${effort}`)
+    },
+    [activeSessionId, notify, sessionReasoningOverrides]
+  )
+
+  const loadControlCenterData = useCallback(async () => {
+    if (!harness.isAvailable()) return
+    const [eps, cfg, jobs] = await Promise.all([
+      harness.listCustomEndpoints().catch(() => []),
+      harness.getGatewayConfig().catch(() => ({}) as Record<string, unknown>),
+      harness.listCronJobs().catch(() => [])
+    ])
+    setCustomEndpoints(eps)
+    setRawGatewayConfig(cfg)
+    setCronJobs(jobs)
+    const agentCfg = (cfg.agent as Record<string, unknown> | undefined) ?? {}
+    const r = typeof agentCfg.reasoning_effort === 'string' ? (agentCfg.reasoning_effort as ReasoningEffort) : null
+    if (r) setGlobalReasoning(r)
+  }, [])
+
+  const saveCustomEndpoint = useCallback(
+    async (payload: CustomEndpointPayload) => {
+      if (!harness.isAvailable()) {
+        notify('浏览器预览模式无法写入本机网关')
+        return
+      }
+      try {
+        await harness.upsertCustomEndpoint(payload)
+        await Promise.all([loadControlCenterData(), refreshModels()])
+        notify(`已保存提供商 ${payload.name} 并刷新模型目录`)
+      } catch (err) {
+        notify(`保存提供商失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [loadControlCenterData, notify, refreshModels]
+  )
+
+  const deleteCustomEndpoint = useCallback(
+    async (endpointId: string) => {
+      if (!harness.isAvailable()) return
+      try {
+        await harness.deleteCustomEndpoint(endpointId)
+        await Promise.all([loadControlCenterData(), refreshModels()])
+        notify('已删除该提供商配置')
+      } catch (err) {
+        notify(`删除提供商失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [loadControlCenterData, notify, refreshModels]
+  )
+
+  const saveCapabilities = useCallback(
+    async (patch: {
+      webBackend: string
+      webKeylessRescue: boolean
+      imageModel: string
+      ttsProvider: string
+      ttsVoice: string
+      videoProvider: string
+    }) => {
+      if (!harness.isAvailable()) {
+        notify('浏览器预览模式无法写入本机网关')
+        return
+      }
+      try {
+        const current = await harness.getGatewayConfig().catch(() => rawGatewayConfig)
+        const nextConfig: Record<string, unknown> = {
+          ...current,
+          web: {
+            ...((current.web as Record<string, unknown> | undefined) ?? {}),
+            backend: patch.webBackend || null,
+            keyless_rescue: patch.webKeylessRescue
+          },
+          tts: {
+            ...((current.tts as Record<string, unknown> | undefined) ?? {}),
+            provider: patch.ttsProvider,
+            voice: patch.ttsVoice || undefined
+          }
+        }
+        if (patch.imageModel.trim()) {
+          nextConfig.image_generation = {
+            ...((current.image_generation as Record<string, unknown> | undefined) ?? {}),
+            model: patch.imageModel.trim()
+          }
+        }
+        if (patch.videoProvider.trim()) {
+          nextConfig.video_generation = {
+            ...((current.video_generation as Record<string, unknown> | undefined) ?? {}),
+            provider: patch.videoProvider.trim()
+          }
+        }
+        await harness.updateGatewayConfig(nextConfig)
+        setRawGatewayConfig(nextConfig)
+        notify('能力中心配置已写入网关 config.yaml')
+      } catch (err) {
+        notify(`保存能力配置失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [notify, rawGatewayConfig]
+  )
+
+  const triggerCronJob = useCallback(
+    async (jobId: string) => {
+      if (!harness.isAvailable()) return
+      try {
+        await harness.triggerCronJob(jobId)
+        notify('已立即触发该定时任务')
+      } catch (err) {
+        notify(`触发失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [notify]
+  )
+
+  const toggleCronJob = useCallback(
+    async (jobId: string, paused: boolean) => {
+      if (!harness.isAvailable()) return
+      try {
+        await harness.setCronJobPaused(jobId, paused)
+        await loadControlCenterData()
+        notify(paused ? '已暂停定时任务' : '已恢复定时任务')
+      } catch (err) {
+        notify(`操作失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [loadControlCenterData, notify]
+  )
+
+  const createCronJob = useCallback(
+    async (name: string, schedule: string, prompt: string) => {
+      if (!harness.isAvailable()) {
+        notify('浏览器预览模式无法写入定时任务')
+        return
+      }
+      try {
+        await harness.createCronJob(name, schedule, prompt)
+        await loadControlCenterData()
+        notify(`已创建定时任务：${name}`)
+      } catch (err) {
+        notify(`创建定时任务失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [loadControlCenterData, notify]
+  )
+
+  const saveSoulMd = useCallback(
+    async (content: string) => {
+      setSoulMd(content)
+      if (!harness.isAvailable()) {
+        notify('已在预览模式更新人设文本')
+        return
+      }
+      try {
+        await harness.writeSoulMd(content)
+        notify('已写入 F:\\hermes\\SOUL.md')
+      } catch (err) {
+        notify(`写入 SOUL.md 失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [notify]
+  )
+
+  const appendLocalMemory = useCallback(
+    async (scope: 'global' | 'project', note: string) => {
+      const slug = activeSession && activeSession.id !== 'main' ? activeSession.group || activeSession.id : 'main'
+      if (!harness.isAvailable()) {
+        setMemories(prev => [{ id: `m_${Date.now()}`, source: '桌面', time: '刚刚', text: note }, ...prev])
+        notify('已记录记忆')
+        return
+      }
+      try {
+        await harness.appendLocalMemory(scope, note, slug)
+        const refreshed = await harness.listLocalMemories(slug)
+        setLocalMemories(refreshed)
+        notify(scope === 'global' ? '已写入 L1 全局个人记忆' : '已写入 L2 当前项目记忆')
+      } catch (err) {
+        notify(`写入记忆失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [activeSession, notify]
+  )
+
+  const toggleNativeSkill = useCallback(
+    async (name: string, enabled: boolean) => {
+      setNativeSkills(prev => prev.map(s => (s.name === name ? { ...s, enabled } : s)))
+      if (!harness.isAvailable()) return
+      try {
+        await harness.toggleSkill(name, enabled)
+        notify(`${name} 已${enabled ? '启用' : '停用'}`)
+      } catch (err) {
+        notify(`切换技能失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [notify]
+  )
+
+  const selectArchiveDoc = useCallback(
+    async (name: string) => {
+      setActiveDocName(name)
+      if (!harness.isAvailable()) return
+      const text = await harness.readArchiveDoc(name).catch(() => '')
+      setActiveDocContent(text)
+    },
+    []
+  )
+
+  const saveArchiveDoc = useCallback(
+    async (name: string, content: string) => {
+      setActiveDocName(name)
+      setActiveDocContent(content)
+      if (!harness.isAvailable()) {
+        notify(`已暂存文档 ${name}`)
+        return
+      }
+      try {
+        await harness.saveArchiveDoc(name, content)
+        const docs = await harness.listArchiveDocs().catch(() => [])
+        setArchiveDocs(docs)
+        notify(`已保存至工作台资料库：${name}`)
+      } catch (err) {
+        notify(`保存文档失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [notify]
+  )
+
+  const savePastedAttachment = useCallback(
+    async (filename: string, base64Data: string): Promise<string> => {
+      if (!harness.isAvailable()) return `preview://${filename}`
+      const savedPath = await harness.savePastedAttachment(filename, base64Data)
+      notify(`已接收附件：${filename}`)
+      return savedPath
+    },
+    [notify]
+  )
+
+  const toggleMinimizeToTray = useCallback(async () => {
+    const next = !minimizeToTray
+    setMinimizeToTrayState(next)
+    if (harness.isAvailable()) {
+      await harness.setMinimizeToTray(next).catch(() => undefined)
+    }
+    notify(next ? '已开启关闭最小化到托盘' : '关闭窗口将直接退出应用')
+  }, [minimizeToTray, notify])
+
+  const deleteSession = useCallback(
+    async (id: string) => {
+      if (id === 'main') return
+      setSessions(prev => prev.filter(s => s.id !== id))
+      if (activeSessionId === id) setActiveSessionId(null)
+      runtimeMapRef.current.delete(id)
+      if (harness.isAvailable()) {
+        try {
+          await harness.deleteSession(id)
+          notify('已删除该会话记录')
+          return
+        } catch (err) {
+          notify(`删除会话失败：${err instanceof Error ? err.message : String(err)}`)
+          await refreshNativeSessions().catch(() => undefined)
+          return
+        }
+      }
+      notify('已移除该会话')
+    },
+    [activeSessionId, notify, refreshNativeSessions]
+  )
+
   return {
-    models: INITIAL_MODELS,
+    models,
     devices: INITIAL_DEVICES,
+    gatewayConfig,
+    saveLocalGatewayConfig,
+    globalModel,
+    effectiveModel,
+    isWindowModelOverride,
+    effectiveReasoning,
+    isWindowReasoningOverride,
+    applyModelSelection,
+    resetWindowModelOverride,
+    applyReasoningSelection,
+    refreshModels,
+    customEndpoints,
+    rawGatewayConfig,
+    cronJobs,
+    loadControlCenterData,
+    saveCustomEndpoint,
+    deleteCustomEndpoint,
+    saveCapabilities,
+    createCronJob,
+    triggerCronJob,
+    toggleCronJob,
+    soulMd,
+    saveSoulMd,
+    localMemories,
+    appendLocalMemory,
+    nativeSkills,
+    toggleNativeSkill,
+    archiveDocs,
+    activeDocName,
+    activeDocContent,
+    setActiveDocContent,
+    selectArchiveDoc,
+    saveArchiveDoc,
+    savePastedAttachment,
+    minimizeToTray,
+    toggleMinimizeToTray,
     theme,
     setTheme,
     draftEndpoint,
     setDraftEndpoint,
     activeEndpoint,
-    model,
-    setModel,
     inspectorOpen,
     setInspectorOpen,
     rightMode,
@@ -510,6 +1229,7 @@ export function useAssistantStore() {
     activeSessionId,
     activeSession,
     selectSession,
+    deleteSession,
     switchEndpointIntent,
     sessions,
     todayTasks,
@@ -533,7 +1253,9 @@ export function useAssistantStore() {
     lease,
     setLease,
     takeoverCloudLease,
-    localGatewayWarm,
+    localGatewayWarm: localGatewayWarm || harnessConnected,
+    streamingSessionId,
+    interruptTurn,
     sendMessage,
     approveTask,
     deferTask,

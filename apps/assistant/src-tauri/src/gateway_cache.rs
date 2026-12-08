@@ -8,7 +8,12 @@ pub struct LauncherFingerprintCache {
     pub launcher_path: String,
     pub mtime_secs: u64,
     pub file_size: u64,
-    pub endpoint_url: Option<String>,
+    pub python_exe: Option<String>,
+    pub api_origin: Option<String>,
+    pub profile_id: Option<String>,
+    pub instance_id: Option<String>,
+    pub runtime_protocol: Option<i64>,
+    pub control_home: Option<String>,
     pub updated_at: u64,
 }
 
@@ -18,10 +23,13 @@ pub fn file_fingerprint(path: &Path) -> Option<(u64, u64)> {
     Some((mtime, meta.len()))
 }
 
-pub fn load_valid_cache(cache_file: &Path) -> Option<LauncherFingerprintCache> {
+pub fn load_valid_cache(cache_file: &Path, expected_launcher: &Path) -> Option<LauncherFingerprintCache> {
     let raw = fs::read_to_string(cache_file).ok()?;
     let entry: LauncherFingerprintCache = serde_json::from_str(&raw).ok()?;
-    let (mtime, size) = file_fingerprint(Path::new(&entry.launcher_path))?;
+    if Path::new(&entry.launcher_path) != expected_launcher {
+        return None;
+    }
+    let (mtime, size) = file_fingerprint(expected_launcher)?;
     if mtime == entry.mtime_secs && size == entry.file_size {
         Some(entry)
     } else {

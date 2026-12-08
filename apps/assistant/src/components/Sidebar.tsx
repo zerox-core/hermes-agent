@@ -11,6 +11,7 @@ interface SidebarProps {
   deviceFilter: DeviceId | null
   onToggleToday: (id: string) => void
   onJumpSession: (id: string) => void
+  onDeleteSession: (id: string) => Promise<void>
   onNewSession: () => void
   onSearchChange: (q: string) => void
   onToggleGroup: (group: string) => void
@@ -47,8 +48,8 @@ export function Sidebar(props: SidebarProps) {
         </div>
         <div className="today-meta">
           <div className="today-title-row">
-            <span className="today-title">今天日程</span>
-            <span className="today-sub">12月3日</span>
+            <span className="today-title">今日调度</span>
+            <span className="today-sub">{new Date().toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })}</span>
           </div>
           <div className="today-list">
             {props.todayTasks.map(task => (
@@ -95,20 +96,34 @@ export function Sidebar(props: SidebarProps) {
               {!collapsed && (
                 <div className="session-list">
                   {list.map(s => (
-                    <button key={s.id} className={`session-row ${props.activeSessionId === s.id ? 'active' : ''} ${s.status === 'suspended' ? 'dimmed' : ''}`} onClick={() => props.onJumpSession(s.id)} type="button">
-                      <span className="state-icon">
-                        {s.status === 'running' ? <span className="spinner-ring" /> :
-                          s.status === 'waiting' ? <span className="dot dot-amber" /> :
-                            s.status === 'suspended' ? <span className="hollow-dot" /> :
-                              s.status === 'paused' ? <span className="dot dot-muted" /> :
-                                <span className="dot dot-green" />}
-                      </span>
-                      <span className="session-info">
-                        <div className="session-title">{s.title}</div>
-                        <div className={`session-sub ${s.status === 'waiting' ? 'warn' : ''}`}>{s.subtitle}</div>
-                      </span>
-                      <span className={`channel-pill ${s.channel === '本地' ? 'local' : ''}`}>{s.channel}</span>
-                    </button>
+                    <div key={s.id} className={`session-row-wrap ${props.activeSessionId === s.id ? 'active' : ''} ${s.status === 'suspended' ? 'dimmed' : ''}`}>
+                      <button className="session-row-main" onClick={() => props.onJumpSession(s.id)} type="button">
+                        <span className="state-icon">
+                          {s.status === 'running' ? <span className="spinner-ring" /> :
+                            s.status === 'waiting' ? <span className="dot dot-amber" /> :
+                              s.status === 'suspended' ? <span className="hollow-dot" /> :
+                                s.status === 'paused' ? <span className="dot dot-muted" /> :
+                                  <span className="dot dot-green" />}
+                        </span>
+                        <span className="session-info">
+                          <div className="session-title">{s.title}</div>
+                          <div className={`session-sub ${s.status === 'waiting' ? 'warn' : ''}`}>{s.subtitle}</div>
+                        </span>
+                        <span className={`channel-pill ${s.channel === '本地' ? 'local' : ''}`}>{s.channel}</span>
+                      </button>
+                      <button
+                        className="session-delete-btn"
+                        title="删除此会话"
+                        aria-label={`删除会话 ${s.title}`}
+                        onClick={e => {
+                          e.stopPropagation()
+                          void props.onDeleteSession(s.id)
+                        }}
+                        type="button"
+                      >
+                        ×
+                      </button>
+                    </div>
                   ))}
                 </div>
               )}

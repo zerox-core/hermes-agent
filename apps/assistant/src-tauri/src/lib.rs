@@ -1,12 +1,32 @@
 mod gateway_cache;
+mod hermes_harness;
+mod local_workspace;
+mod ws_bridge;
 
+use hermes_harness::{HarnessState, HarnessStatus, PublicGatewayConfig, SharedHarnessState};
+use local_workspace::{ArchiveDocEntry, LocalMemoryEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use tauri::Manager;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Manager, WindowEvent};
+use ws_bridge::WsBridgeState;
+
+struct TrayBehaviorState {
+    minimize_to_tray: AtomicBool,
+}
+
+impl Default for TrayBehaviorState {
+    fn default() -> Self {
+        Self {
+            minimize_to_tray: AtomicBool::new(true),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct StoredHubConfig {
@@ -129,78 +149,324 @@ async fn hub_request(
 }
 
 #[tauri::command]
-async fn lazy_ensure_local_gateway(app: tauri::AppHandle) -> Result<LocalGatewaySnapshot, String> {
-    let started = Instant::now();
-    let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let cache_file = gateway_cache::cache_path(&data_dir);
-
-    if let Some(cached) = gateway_cache::load_valid_cache(&cache_file) {
-        if let Some(url) = cached.endpoint_url.clone() {
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_millis(800))
-                .build()
-                .map_err(|e| e.to_string())?;
-            if let Ok(resp) = client.get(format!("{}/health", url)).send().await {
-                if resp.status().is_success() {
-                    return Ok(LocalGatewaySnapshot {
-                        running: true,
-                        endpoint_url: Some(url),
-                        cached_launcher_path: Some(cached.launcher_path),
-                        last_probe_ms: Some(started.elapsed().as_millis() as u64),
-                    });
-                }
-            }
-        }
-    }
-
-    let output = Command::new("hermes")
-        .args(["gateway", "ensure", "--json"])
-        .env("GATEWAY_ASYNC_PLATFORM_CONNECT", "1")
-        .output()
-        .map_err(|e| format!("Failed to invoke local hermes gateway: {}", e))?;
-
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).to_string());
-    }
-
-    let parsed: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
-    let endpoint_url = parsed
-        .get("endpoint")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-
-    let _ = gateway_cache::save_cache(
-        &cache_file,
-        &gateway_cache::LauncherFingerprintCache {
-            launcher_path: "hermes".to_string(),
-            mtime_secs: 0,
-            file_size: 0,
-            endpoint_url: endpoint_url.clone(),
-            updated_at: now,
-        },
-    );
-
-    Ok(LocalGatewaySnapshot {
-        running: endpoint_url.is_some(),
-        endpoint_url,
-        cached_launcher_path: Some("hermes".to_string()),
-        last_probe_ms: Some(started.elapsed().as_millis() as u64),
+fn get_local_gateway_config(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedHarnessState>,
+) -> Result<PublicGatewayConfig, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let cfg = hermes_harness::load_gateway_config(&dir);
+    let ep = state.lock().ok().and_then(|g| g.endpoint.clone());
+    Ok(PublicGatewayConfig {
+        hermes_home: cfg.hermes_home,
+        launcher_path: cfg.launcher_path,
+        api_origin: ep.as_ref().map(|e| e.api_origin.clone()),
+        running: ep.is_some(),
     })
+}
+
+#[tauri::command]
+async fn save_local_gateway_config(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedHarnessState>,
+    hermes_home: String,
+    launcher_path: String,
+) -> Result<HarnessStatus, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    hermes_harness::save_gateway_config(&dir, state.inner(), hermes_home, launcher_path)?;
+    let (ep, launcher, probe_ms) = hermes_harness::ensure_endpoint(state.inner(), &dir, true)?;
+    Ok(HarnessStatus {
+        running: true,
+        api_origin: Some(ep.api_origin),
+        profile_id: Some(ep.profile_id),
+        instance_id: Some(ep.instance_id),
+        launcher_path: launcher,
+        probe_ms,
+    })
+}
+
+#[tauri::command]
+async fn harness_ensure_gateway(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedHarnessState>,
+    force_refresh: Option<bool>,
+) -> Result<HarnessStatus, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let (ep, launcher, probe_ms) =
+        hermes_harness::ensure_endpoint(state.inner(), &dir, force_refresh.unwrap_or(false))?;
+    Ok(HarnessStatus {
+        running: true,
+        api_origin: Some(ep.api_origin),
+        profile_id: Some(ep.profile_id),
+        instance_id: Some(ep.instance_id),
+        launcher_path: launcher,
+        probe_ms,
+    })
+}
+
+#[tauri::command]
+async fn harness_http_request(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedHarnessState>,
+    method: String,
+    path: String,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let (ep, _, _) = hermes_harness::ensure_endpoint(state.inner(), &dir, false)?;
+    let ticket = hermes_harness::mint_ticket(state.inner(), &dir, &ep, "native-http")?;
+    let url = format!("{}{}", ep.api_origin, path);
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let req = match method.to_uppercase().as_str() {
+        "POST" => client.post(&url),
+        "PUT" => client.put(&url),
+        "PATCH" => client.patch(&url),
+        "DELETE" => client.delete(&url),
+        _ => client.get(&url),
+    }
+    .header("X-Hermes-Gateway-Ticket", ticket);
+
+    let req = if let Some(json_body) = body {
+        req.json(&json_body)
+    } else {
+        req
+    };
+
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("Gateway HTTP {}: {}", status.as_u16(), text));
+    }
+    serde_json::from_str(&text).or_else(|_| Ok(Value::String(text)))
+}
+
+#[tauri::command]
+async fn harness_get_ws_url(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedHarnessState>,
+) -> Result<String, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let (ep, _, _) = hermes_harness::ensure_endpoint(state.inner(), &dir, false)?;
+    let ticket = hermes_harness::mint_ticket(state.inner(), &dir, &ep, "interactive")?;
+    let ws_origin = ep
+        .api_origin
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    Ok(format!("{}/api/ws?ticket={}", ws_origin, ticket))
+}
+
+#[tauri::command]
+async fn harness_ws_connect(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedHarnessState>,
+    ws_state: tauri::State<'_, WsBridgeState>,
+) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let (ep, _, _) = hermes_harness::ensure_endpoint(state.inner(), &dir, false)?;
+    let ticket = hermes_harness::mint_ticket(state.inner(), &dir, &ep, "interactive")?;
+    let ws_origin = ep
+        .api_origin
+        .replacen("https://", "wss://", 1)
+        .replacen("http://", "ws://", 1);
+    let ws_url = format!("{}/api/ws", ws_origin);
+    ws_state.connect(app, ws_url, ticket).await
+}
+
+#[tauri::command]
+async fn harness_ws_send(
+    ws_state: tauri::State<'_, WsBridgeState>,
+    payload: String,
+) -> Result<(), String> {
+    ws_state.send(payload).await
+}
+
+#[tauri::command]
+async fn harness_ws_disconnect(ws_state: tauri::State<'_, WsBridgeState>) -> Result<(), String> {
+    ws_state.disconnect().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn lazy_ensure_local_gateway(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, SharedHarnessState>,
+) -> Result<LocalGatewaySnapshot, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let (ep, launcher, probe_ms) = hermes_harness::ensure_endpoint(state.inner(), &dir, false)?;
+    Ok(LocalGatewaySnapshot {
+        running: true,
+        endpoint_url: Some(ep.api_origin),
+        cached_launcher_path: Some(launcher),
+        last_probe_ms: Some(probe_ms),
+    })
+}
+
+fn resolve_configured_hermes_home(app: &tauri::AppHandle) -> Result<String, String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let cfg = hermes_harness::load_gateway_config(&dir);
+    Ok(cfg.hermes_home)
+}
+
+#[tauri::command]
+fn read_soul_md(app: tauri::AppHandle) -> Result<String, String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    local_workspace::read_soul_md(&home)
+}
+
+#[tauri::command]
+fn write_soul_md(app: tauri::AppHandle, content: String) -> Result<(), String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    local_workspace::write_soul_md(&home, &content)
+}
+
+#[tauri::command]
+fn list_local_memories(
+    app: tauri::AppHandle,
+    project_slug: Option<String>,
+) -> Result<Vec<LocalMemoryEntry>, String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    local_workspace::list_memories(&home, project_slug.as_deref())
+}
+
+#[tauri::command]
+fn append_local_memory(
+    app: tauri::AppHandle,
+    scope: String,
+    project_slug: Option<String>,
+    note: String,
+) -> Result<LocalMemoryEntry, String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    local_workspace::append_memory(&home, &scope, project_slug.as_deref(), &note)
+}
+
+#[tauri::command]
+fn list_archive_docs(app: tauri::AppHandle) -> Result<Vec<ArchiveDocEntry>, String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    local_workspace::list_archive_docs(&home)
+}
+
+#[tauri::command]
+fn read_archive_doc(app: tauri::AppHandle, name: String) -> Result<String, String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    local_workspace::read_archive_doc(&home, &name)
+}
+
+#[tauri::command]
+fn save_archive_doc(
+    app: tauri::AppHandle,
+    name: String,
+    content: String,
+) -> Result<ArchiveDocEntry, String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    local_workspace::save_archive_doc(&home, &name, &content)
+}
+
+#[tauri::command]
+fn save_pasted_attachment(
+    app: tauri::AppHandle,
+    filename: String,
+    base64_data: String,
+) -> Result<String, String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    local_workspace::save_pasted_attachment(&home, &filename, &base64_data)
+}
+
+#[tauri::command]
+fn set_minimize_to_tray(
+    tray_state: tauri::State<'_, TrayBehaviorState>,
+    enabled: bool,
+) -> bool {
+    tray_state.minimize_to_tray.store(enabled, Ordering::Relaxed);
+    enabled
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(Mutex::new(HarnessState::default()))
+        .manage(WsBridgeState::default())
+        .manage(TrayBehaviorState::default())
+        .setup(|app| {
+            let show_item = MenuItemBuilder::with_id("show", "打开 Hermes 助手").build(app)?;
+            let quit_item = MenuItemBuilder::with_id("quit", "完全退出").build(app)?;
+            let menu = MenuBuilder::new(app)
+                .items(&[&show_item, &quit_item])
+                .build()?;
+
+            let mut builder = TrayIconBuilder::new()
+                .menu(&menu)
+                .tooltip("Hermes 个人助理")
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "show" => {
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                    "quit" => {
+                        app.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        let app = tray.app_handle();
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        }
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon().cloned() {
+                builder = builder.icon(icon);
+            }
+            let _ = builder.build(app);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let state = window.app_handle().state::<TrayBehaviorState>();
+                if state.minimize_to_tray.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_hub_connection,
             save_hub_connection,
             hub_request,
-            lazy_ensure_local_gateway
+            get_local_gateway_config,
+            save_local_gateway_config,
+            lazy_ensure_local_gateway,
+            harness_ensure_gateway,
+            harness_http_request,
+            harness_get_ws_url,
+            harness_ws_connect,
+            harness_ws_send,
+            harness_ws_disconnect,
+            read_soul_md,
+            write_soul_md,
+            list_local_memories,
+            append_local_memory,
+            list_archive_docs,
+            read_archive_doc,
+            save_archive_doc,
+            save_pasted_attachment,
+            set_minimize_to_tray
         ])
         .run(tauri::generate_context!())
         .expect("error while running hermes assistant");

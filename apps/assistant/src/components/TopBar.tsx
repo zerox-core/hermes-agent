@@ -1,18 +1,15 @@
 import { useState } from 'react'
 
-import type { AssistantSession, EndpointKind, LeaseSnapshot, ModelOption, ThemeMode } from '../types/assistant'
+import type { AssistantSession, EndpointKind, LeaseSnapshot, ThemeMode } from '../types/assistant'
 
 interface TopBarProps {
   endpoint: EndpointKind
   lease: LeaseSnapshot
   localGatewayWarm: boolean
-  model: string
-  models: ModelOption[]
   theme: ThemeMode
   inspectorOpen: boolean
   activeTasks: AssistantSession[]
   onSwitchEndpoint: (ep: EndpointKind) => void
-  onSelectModel: (id: string) => void
   onSelectTheme: (theme: ThemeMode) => void
   onToggleInspector: () => void
   onToggleMobileSidebar: () => void
@@ -24,7 +21,7 @@ interface TopBarProps {
 }
 
 export function TopBar(props: TopBarProps) {
-  const [openMenu, setOpenMenu] = useState<'model' | 'task' | null>(null)
+  const [openMenu, setOpenMenu] = useState<'task' | null>(null)
 
   const statusText =
     props.endpoint === 'cloud'
@@ -58,12 +55,6 @@ export function TopBar(props: TopBarProps) {
       </div>
 
       <div className="topbar-right">
-        <button className="pill-btn" onClick={() => setOpenMenu(prev => (prev === 'model' ? null : 'model'))} type="button">
-          <span style={{ color: 'var(--accent-blue)' }}>✦</span>
-          <span>{props.model}</span>
-          <span>▾</span>
-        </button>
-
         <button className="pill-btn" onClick={() => setOpenMenu(prev => (prev === 'task' ? null : 'task'))} type="button">
           <span>任务</span>
           {props.activeTasks.length > 0 && <span className="task-badge">{props.activeTasks.length}</span>}
@@ -80,21 +71,6 @@ export function TopBar(props: TopBarProps) {
 
         <button className="user-avatar" onClick={props.onOpenSettings} type="button" aria-label="连接与设置">J</button>
       </div>
-
-      {openMenu === 'model' && (
-        <div className="popover" style={{ right: 170 }}>
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '4px 8px 8px' }}>选择模型（Hub 同步）</div>
-          {props.models.map(m => (
-            <button key={m.id} className={`pop-item ${props.model === m.id ? 'active' : ''}`} onClick={() => { props.onSelectModel(m.id); setOpenMenu(null) }} type="button">
-              <div>
-                <div>{m.id}</div>
-                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', fontWeight: 400 }}>{m.desc}</div>
-              </div>
-              {props.model === m.id && <span>✓</span>}
-            </button>
-          ))}
-        </div>
-      )}
 
       {openMenu === 'task' && (
         <div className="popover" style={{ right: 96, minWidth: 288 }}>
