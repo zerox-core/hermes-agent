@@ -25,6 +25,8 @@ interface InspectorProps {
   onChangeWorkbenchTab: (t: WorkbenchTab) => void
   onOpenPersona: () => void
   onOpenMemory: () => void
+  onOpenSkillEditor: (skill: NativeSkillItem | null) => void
+  onLockNativeSkill: (name: string, locked: boolean) => Promise<void>
   onToggleNativeSkill: (name: string, enabled: boolean) => Promise<void>
   onToggleSkill: (k: string) => void
   onTogglePermission: (k: string) => void
@@ -115,35 +117,59 @@ export function Inspector(props: InspectorProps) {
 
           {props.assistantTab === 'skills' && (
             <div className="panel-card" style={{ gap: 8 }}>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  className="search-input"
+                  value={skillQuery}
+                  onChange={e => setSkillQuery(e.target.value)}
+                  placeholder={`筛选网关技能 (${props.nativeSkills.length})…`}
+                />
+                <button
+                  className="btn-primary"
+                  style={{ padding: '4px 10px', flexShrink: 0, fontSize: 12 }}
+                  onClick={() => props.onOpenSkillEditor(null)}
+                  type="button"
+                >
+                  ＋ 新建
+                </button>
+              </div>
               {props.nativeSkills.length > 0 ? (
-                <>
-                  <input
-                    className="search-input"
-                    value={skillQuery}
-                    onChange={e => setSkillQuery(e.target.value)}
-                    placeholder={`筛选网关技能 (${props.nativeSkills.length})…`}
-                  />
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 340, overflowY: 'auto' }}>
-                    {filteredNativeSkills.slice(0, 40).map(sk => (
-                      <div key={sk.name} className="perm-row">
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: 500, fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis' }}>{sk.name}</div>
-                          {sk.description && (
-                            <div style={{ fontSize: 11, color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {sk.description}
-                            </div>
-                          )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 340, overflowY: 'auto' }}>
+                  {filteredNativeSkills.slice(0, 50).map(sk => (
+                    <div key={sk.name} className="perm-row" style={{ gap: 6 }}>
+                      <button
+                        style={{ minWidth: 0, flex: 1, textAlign: 'left' }}
+                        onClick={() => props.onOpenSkillEditor(sk)}
+                        title="点击查看或编辑 SKILL.md"
+                        type="button"
+                      >
+                        <div style={{ fontWeight: 500, fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {sk.name}
                         </div>
-                        <button
-                          className={`switch ${sk.enabled !== false ? 'on' : ''}`}
-                          onClick={() => void props.onToggleNativeSkill(sk.name, sk.enabled === false)}
-                          type="button"
-                          aria-label={sk.name}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                </>
+                        {sk.description && (
+                          <div style={{ fontSize: 11, color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {sk.description}
+                          </div>
+                        )}
+                      </button>
+                      <button
+                        className="icon-sq-btn"
+                        style={{ width: 24, height: 24, fontSize: 11, borderRadius: 7 }}
+                        title={sk.locked ? '已锁定（防止 Agent 自动改写），点击解锁' : '未锁定，点击锁定保护'}
+                        onClick={() => void props.onLockNativeSkill(sk.name, !sk.locked)}
+                        type="button"
+                      >
+                        {sk.locked ? '🔒' : '🔓'}
+                      </button>
+                      <button
+                        className={`switch ${sk.enabled !== false ? 'on' : ''}`}
+                        onClick={() => void props.onToggleNativeSkill(sk.name, sk.enabled === false)}
+                        type="button"
+                        aria-label={sk.name}
+                      />
+                    </div>
+                  ))}
+                </div>
               ) : (
                 [['dailyBrief', '每日飞书简报', '早 08:00 汇总日程并待审批'], ['webDigest', '网页与长文速读', '自动提炼核心结论与待办'], ['fileOrganize', '本机文件归档', '仅本地会话按需调用'], ['reminder', '跨端定时提醒', '同步推送到桌面与手机']].map(([key, title, desc]) => (
                   <div key={key} className="perm-row">

@@ -82,6 +82,7 @@ export interface NativeSkillItem {
   name: string
   description?: string
   enabled?: boolean
+  locked?: boolean
   category?: string
 }
 
@@ -450,6 +451,29 @@ export class HermesHarnessClient {
 
   async toggleSkill(name: string, enabled: boolean): Promise<void> {
     await this.httpRequest('PUT', '/api/skills/toggle', { name, enabled })
+  }
+
+  async getSkillContent(name: string): Promise<{ name: string; content: string; path?: string }> {
+    return this.httpRequest<{ name: string; content: string; path?: string }>(
+      'GET',
+      `/api/skills/content?name=${encodeURIComponent(name)}`
+    )
+  }
+
+  async createSkill(name: string, content: string, category?: string): Promise<void> {
+    await this.httpRequest('POST', '/api/skills', {
+      name,
+      content,
+      category: category?.trim() || null
+    })
+  }
+
+  async updateSkillContent(name: string, content: string): Promise<void> {
+    await this.httpRequest('PUT', '/api/skills/content', { name, content })
+  }
+
+  async lockSkill(name: string, locked: boolean): Promise<void> {
+    await this.httpRequest('PUT', '/api/skills/lock', { name, locked })
   }
 
   async readSoulMd(): Promise<string> {

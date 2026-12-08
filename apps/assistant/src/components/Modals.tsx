@@ -4,7 +4,8 @@ import type {
   CustomEndpointPayload,
   CustomEndpointRecord,
   LocalMemoryEntry,
-  NativeCronJob
+  NativeCronJob,
+  NativeSkillItem
 } from '../services/hermes-harness'
 import type {
   DeviceInfo,
@@ -14,12 +15,13 @@ import type {
   PersonaConfig
 } from '../types/assistant'
 
-export type ActiveModal = 'persona' | 'memory' | 'command' | 'settings' | null
+export type ActiveModal = 'persona' | 'memory' | 'command' | 'settings' | 'skill' | null
 export type ControlCenterTab = 'gateway' | 'providers' | 'capabilities' | 'cron' | 'devices'
 
 interface ModalsProps {
   modal: ActiveModal
   initialSettingsTab: ControlCenterTab
+  editingSkill: NativeSkillItem | null
   activeSessionTitle: string | null
   persona: PersonaConfig
   soulMd: string
@@ -62,6 +64,10 @@ interface ModalsProps {
   onTriggerCronJob: (jobId: string) => Promise<void>
   onToggleCronJob: (jobId: string, paused: boolean) => Promise<void>
   onToggleMinimizeToTray: () => Promise<void>
+  onGetSkillContent: (name: string) => Promise<string>
+  onCreateSkill: (name: string, content: string, category?: string) => Promise<void>
+  onUpdateSkillContent: (name: string, content: string) => Promise<void>
+  onLockSkill: (name: string, locked: boolean) => Promise<void>
   onToggleReadOnlyDemo: () => void
   onRunCommand: (cmd: 'main' | 'new' | 'new-local' | 'toggle-theme' | 'settings-providers' | 'settings-capabilities' | 'settings-cron') => void
 }
@@ -76,6 +82,34 @@ export function Modals(props: ModalsProps) {
   const [cronName, setCronName] = useState('')
   const [cronSchedule, setCronSchedule] = useState('0 21 * * *')
   const [cronPrompt, setCronPrompt] = useState('')
+
+  // Skill editor state
+  const [skillName, setSkillName] = useState('')
+  const [skillCategory, setSkillCategory] = useState('')
+  const [skillContent, setSkillContent] = useState('')
+  const [skillLoading, setSkillLoading] = useState(false)
+  const [skillSaving, setSkillSaving] = useState(false)
+
+  useEffect(() => {
+    if (props.modal !== 'skill') return
+    if (props.editingSkill) {
+      setSkillName(props.editingSkill.name)
+      setSkillCategory(props.editingSkill.category ?? '')
+      setSkillLoading(true)
+      void props
+        .onGetSkillContent(props.editingSkill.name)
+        .then(text => setSkillContent(text))
+        .catch(() => setSkillContent(''))
+        .finally(() => setSkillLoading(false))
+    } else {
+      setSkillName('')
+      setSkillCategory('personal')
+      setSkillContent(
+        `---\nname: my-custom-skill\ndescription: 描述这个技能在什么场景下触发以及它做什么\n---\n\n# 执行步骤\n\n1. 先读取相关上下文\n2. 按既定格式输出结果\n`
+      )
+      setSkillLoading(false)
+    }
+  }, [props.modal, props.editingSkill, props.onGetSkillContent])
 
   useEffect(() => {
     setSoulText(props.soulMd)
@@ -176,9 +210,84 @@ export function Modals(props: ModalsProps) {
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
       <div
-        className={`modal-card ${props.modal === 'settings' ? 'control-center-modal' : ''}`}
+        className={`modal-card ${props.modal === 'settings' || props.modal === 'skill' ? 'control-center-modal' : ''}`}
         onClick={e => e.stopPropagation()}
       >
+        {props.modal === 'skill' && (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <strong style={{ fontSize: 15 }}>
+                  {props.editingSkill ? `编辑技能 · ${props.editingSkill.name}` : '新建自定义 Skill（SKILL.md）'}
+                </strong>
+                <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', marginTop: 2 }}>
+                  直连网关 skill_manage 写入路径，保存后自动刷新技能缓存
+                </div>
+              </div>
+              <button className="icon-sq-btn" onClick={props.onClose} type="button">×</button>
+            </div>
+
+            {!props.editingSkill && (
+              <div className="form-grid-2">
+                <input
+                  className="field-input"
+                  value={skillName}
+                  onChange={e => setSkillName(e.target.value)}
+                  placeholder="技能名（英文/短横线，如 daily-review）"
+                />
+                <input
+                  className="field-input"
+                  value={skillCategory}
+                  onChange={e => setSkillCategory(e.target.value)}
+                  placeholder="分类（可选，如 personal / workflow）"
+                />
+              </div>
+            )}
+
+            {props.editingSkill && (
+              <div className="perm-row" style={{ padding: '6px 10px', borderRadius: 10, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
+                <div>
+                  <div style={{ fontWeight: 500, fontSize: 12.5 }}>锁定保护（防止 Agent 自动改写）</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>锁住后仍允许你在此手动编辑，但禁止 Agent 后台自动 patch</div>
+                </div>
+                <button
+                  className={`switch ${props.editingSkill.locked ? 'on' : ''}`}
+                  onClick={() => void props.onLockSkill(props.editingSkill!.name, !props.editingSkill!.locked)}
+                  type="button"
+                />
+              </div>
+            )}
+
+            <textarea
+              className="field-textarea"
+              style={{ minHeight: 280, fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12.5, lineHeight: 1.55 }}
+              value={skillLoading ? '正在加载 SKILL.md…' : skillContent}
+              disabled={skillLoading}
+              onChange={e => setSkillContent(e.target.value)}
+              placeholder="编写完整的 SKILL.md 内容（含 YAML frontmatter）…"
+            />
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="btn-secondary" onClick={props.onClose} type="button">取消</button>
+              <button
+                className="btn-primary"
+                disabled={skillLoading || skillSaving || (!props.editingSkill && !skillName.trim()) || !skillContent.trim()}
+                onClick={() => {
+                  setSkillSaving(true)
+                  const work = props.editingSkill
+                    ? props.onUpdateSkillContent(props.editingSkill.name, skillContent)
+                    : props.onCreateSkill(skillName.trim(), skillContent, skillCategory)
+                  void work
+                    .then(() => props.onClose())
+                    .finally(() => setSkillSaving(false))
+                }}
+                type="button"
+              >
+                {skillSaving ? '保存中…' : props.editingSkill ? '保存 SKILL.md' : '创建技能'}
+              </button>
+            </div>
+          </>
+        )}
         {props.modal === 'persona' && (
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

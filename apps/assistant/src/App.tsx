@@ -6,14 +6,20 @@ import { type ActiveModal, type ControlCenterTab, Modals } from './components/Mo
 import { ModelPickerModal } from './components/ModelPickerModal'
 import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
+import type { NativeSkillItem } from './services/hermes-harness'
 import { useAssistantStore } from './store/useAssistantStore'
 
 export function App() {
   const store = useAssistantStore()
   const [modal, setModal] = useState<ActiveModal>(null)
   const [settingsTab, setSettingsTab] = useState<ControlCenterTab>('gateway')
+  const [editingSkillName, setEditingSkillName] = useState<string | null>(null)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+
+  const editingSkill: NativeSkillItem | null = editingSkillName
+    ? store.nativeSkills.find(s => s.name === editingSkillName) ?? { name: editingSkillName }
+    : null
 
   const openControlCenter = (tab: ControlCenterTab = 'gateway') => {
     setSettingsTab(tab)
@@ -134,6 +140,11 @@ export function App() {
           onChangeWorkbenchTab={store.setWorkbenchTab}
           onOpenPersona={() => setModal('persona')}
           onOpenMemory={() => setModal('memory')}
+          onOpenSkillEditor={sk => {
+            setEditingSkillName(sk ? sk.name : null)
+            setModal('skill')
+          }}
+          onLockNativeSkill={store.lockNativeSkill}
           onToggleNativeSkill={store.toggleNativeSkill}
           onToggleSkill={store.toggleSkill}
           onTogglePermission={store.togglePermission}
@@ -162,6 +173,7 @@ export function App() {
       <Modals
         modal={modal}
         initialSettingsTab={settingsTab}
+        editingSkill={editingSkill}
         activeSessionTitle={store.activeSession?.title ?? null}
         persona={store.persona}
         soulMd={store.soulMd}
@@ -192,6 +204,10 @@ export function App() {
         onTriggerCronJob={store.triggerCronJob}
         onToggleCronJob={store.toggleCronJob}
         onToggleMinimizeToTray={store.toggleMinimizeToTray}
+        onGetSkillContent={store.getNativeSkillContent}
+        onCreateSkill={store.createNativeSkill}
+        onUpdateSkillContent={store.updateNativeSkillContent}
+        onLockSkill={store.lockNativeSkill}
         onToggleReadOnlyDemo={() => store.setLease(prev => ({ ...prev, readOnly: !prev.readOnly, heldByMe: prev.readOnly }))}
         onRunCommand={cmd => {
           if (cmd === 'main') store.selectSession('main')

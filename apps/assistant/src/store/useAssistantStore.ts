@@ -1144,6 +1144,60 @@ export function useAssistantStore() {
     [notify]
   )
 
+  const getNativeSkillContent = useCallback(async (name: string): Promise<string> => {
+    if (!harness.isAvailable()) return ''
+    const res = await harness.getSkillContent(name)
+    return res.content ?? ''
+  }, [])
+
+  const createNativeSkill = useCallback(
+    async (name: string, content: string, category?: string) => {
+      if (!harness.isAvailable()) {
+        notify('浏览器预览模式无法写入本地技能')
+        return
+      }
+      try {
+        await harness.createSkill(name, content, category)
+        const refreshed = await harness.listSkills().catch(() => nativeSkills)
+        setNativeSkills(refreshed)
+        notify(`已新建技能：${name}`)
+      } catch (err) {
+        notify(`新建技能失败：${err instanceof Error ? err.message : String(err)}`)
+        throw err
+      }
+    },
+    [nativeSkills, notify]
+  )
+
+  const updateNativeSkillContent = useCallback(
+    async (name: string, content: string) => {
+      if (!harness.isAvailable()) return
+      try {
+        await harness.updateSkillContent(name, content)
+        notify(`已更新技能正文：${name}`)
+      } catch (err) {
+        notify(`保存技能失败：${err instanceof Error ? err.message : String(err)}`)
+        throw err
+      }
+    },
+    [notify]
+  )
+
+  const lockNativeSkill = useCallback(
+    async (name: string, locked: boolean) => {
+      setNativeSkills(prev => prev.map(s => (s.name === name ? { ...s, locked } : s)))
+      if (!harness.isAvailable()) return
+      try {
+        await harness.lockSkill(name, locked)
+        notify(locked ? `已锁定技能「${name}」，防止 Agent 自动覆盖` : `已解锁技能「${name}」`)
+      } catch (err) {
+        setNativeSkills(prev => prev.map(s => (s.name === name ? { ...s, locked: !locked } : s)))
+        notify(`锁定操作失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [notify]
+  )
+
   const selectArchiveDoc = useCallback(
     async (name: string) => {
       setActiveDocName(name)
@@ -1247,6 +1301,10 @@ export function useAssistantStore() {
     toggleProjectCloudMemoryRecall,
     nativeSkills,
     toggleNativeSkill,
+    getNativeSkillContent,
+    createNativeSkill,
+    updateNativeSkillContent,
+    lockNativeSkill,
     archiveDocs,
     activeDocName,
     activeDocContent,
