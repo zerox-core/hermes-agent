@@ -204,10 +204,11 @@ export class HermesHarnessClient {
     return parseModelOptionsResponse(res)
   }
 
-  async listSessions(limit = 40): Promise<NativeSessionSummary[]> {
+  async listSessions(limit = 100): Promise<NativeSessionSummary[]> {
+    const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100)
     const res = await this.httpRequest<{ sessions?: NativeSessionSummary[] } | NativeSessionSummary[]>(
       'GET',
-      `/api/sessions?limit=${limit}&offset=0&min_messages=0`
+      `/api/sessions?limit=${safeLimit}&offset=0&min_messages=0&order=recent`
     )
     if (Array.isArray(res)) return res
     return Array.isArray(res?.sessions) ? res.sessions : []

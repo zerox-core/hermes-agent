@@ -239,7 +239,7 @@ export function useAssistantStore() {
 
   const refreshNativeSessions = useCallback(async () => {
     if (!harness.isAvailable()) return
-    const list = await harness.listSessions(200)
+    const list = await harness.listSessions(100)
     const mapped: AssistantSession[] = list.map(row => ({
       id: row.id,
       group: row.cwd ? row.cwd.split(/[\\/]/).filter(Boolean).pop() || 'Hermes 会话' : 'Hermes 会话',
@@ -391,7 +391,7 @@ export function useAssistantStore() {
           harness.listSkills().catch(() => []),
           harness.listArchiveDocs().catch(() => []),
           harness.listCronJobs().catch(() => []),
-          refreshNativeSessions()
+          refreshNativeSessions().catch(() => undefined)
         ])
         if (loadedSoul) setSoulMd(loadedSoul)
         if (Array.isArray(loadedMems)) setLocalMemories(loadedMems)

@@ -89,7 +89,12 @@ export function App() {
           isWindowModelOverride={store.isWindowModelOverride}
           effectiveReasoning={store.effectiveReasoning}
           isWindowReasoningOverride={store.isWindowReasoningOverride}
-          onOpenModelPicker={() => setModelPickerOpen(true)}
+          onOpenModelPicker={() => {
+            setModelPickerOpen(true)
+            if (store.models.length <= 4 && store.models.some(m => m.model === 'hermes-large')) {
+              void store.refreshModels()
+            }
+          }}
           onSelectReasoning={store.applyReasoningSelection}
           onOpenControlCenter={openControlCenter}
           onSavePastedAttachment={store.savePastedAttachment}
