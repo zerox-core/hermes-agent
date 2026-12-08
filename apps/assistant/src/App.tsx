@@ -167,6 +167,8 @@ export function App() {
         soulMd={store.soulMd}
         memories={store.memories}
         localMemories={store.localMemories}
+        projectCloudMemoryEnabled={store.currentProjectCloudMemoryEnabled}
+        onToggleProjectCloudMemory={store.toggleProjectCloudMemoryRecall}
         devices={store.devices}
         minimizeToTray={store.minimizeToTray}
         hubConfig={store.hubConfig}

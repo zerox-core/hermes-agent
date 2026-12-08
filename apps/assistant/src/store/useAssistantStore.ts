@@ -96,6 +96,26 @@ const transport = new AssistantTransport()
 const harness = new HermesHarnessClient()
 const SESSION_MODELS_STORAGE_KEY = 'hermes_assistant_session_models_v1'
 const SESSION_REASONING_STORAGE_KEY = 'hermes_assistant_session_reasoning_v1'
+const PROJECT_CLOUD_MEM_KEY = 'hermes_assistant_project_cloud_mem_v1'
+
+function loadProjectCloudMemPrefs(): Record<string, boolean> {
+  try {
+    const raw = window.localStorage.getItem(PROJECT_CLOUD_MEM_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as Record<string, boolean>
+    return parsed && typeof parsed === 'object' ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+function saveProjectCloudMemPrefs(map: Record<string, boolean>): void {
+  try {
+    window.localStorage.setItem(PROJECT_CLOUD_MEM_KEY, JSON.stringify(map))
+  } catch {
+    // ignore storage errors
+  }
+}
 
 interface ModelSelection {
   provider: string
@@ -167,6 +187,9 @@ export function useAssistantStore() {
   const [activeDocName, setActiveDocName] = useState('每日复盘.md')
   const [activeDocContent, setActiveDocContent] = useState('# 每日复盘\n\n在右侧资料库可随时新建、编辑、预览 Markdown 与 HTML 报告。')
   const [minimizeToTray, setMinimizeToTrayState] = useState(true)
+  const [projectCloudMemPrefs, setProjectCloudMemPrefs] = useState<Record<string, boolean>>(() =>
+    loadProjectCloudMemPrefs()
+  )
   const [gatewayConfig, setGatewayConfig] = useState<{
     hermesHome: string
     launcherPath: string
@@ -1063,6 +1086,19 @@ export function useAssistantStore() {
     [notify]
   )
 
+  const currentProjectSlug = activeSession && activeSession.id !== 'main'
+    ? activeSession.group || activeSession.id
+    : 'main'
+  const currentProjectCloudMemoryEnabled = projectCloudMemPrefs[currentProjectSlug] !== false
+
+  const toggleProjectCloudMemoryRecall = useCallback(() => {
+    const nextVal = !currentProjectCloudMemoryEnabled
+    const next = { ...projectCloudMemPrefs, [currentProjectSlug]: nextVal }
+    setProjectCloudMemPrefs(next)
+    saveProjectCloudMemPrefs(next)
+    notify(nextVal ? `项目「${currentProjectSlug}」已开启调用云端记忆` : `项目「${currentProjectSlug}」已关闭调用云端记忆（正常记忆仍自动同步云端）`)
+  }, [currentProjectCloudMemoryEnabled, currentProjectSlug, notify, projectCloudMemPrefs])
+
   const appendLocalMemory = useCallback(
     async (scope: 'global' | 'project', note: string) => {
       const slug = activeSession && activeSession.id !== 'main' ? activeSession.group || activeSession.id : 'main'
@@ -1075,12 +1111,23 @@ export function useAssistantStore() {
         await harness.appendLocalMemory(scope, note, slug)
         const refreshed = await harness.listLocalMemories(slug)
         setLocalMemories(refreshed)
-        notify(scope === 'global' ? '已写入 L1 全局个人记忆' : '已写入 L2 当前项目记忆')
+        const syncedCloud = hubConfig.configured
+          ? await transport.hub.saveMemory({ content: note, scope, projectSlug: scope === 'project' ? slug : null })
+          : false
+        notify(
+          scope === 'global'
+            ? syncedCloud
+              ? '已写入 L1 全局记忆并自动同步云端 Hub'
+              : '已写入 L1 全局记忆（配置 Hub 后将自动同步云端）'
+            : syncedCloud
+              ? '已写入 L2 项目记忆并备份至云端 Hub'
+              : '已写入 L2 当前项目记忆'
+        )
       } catch (err) {
         notify(`写入记忆失败：${err instanceof Error ? err.message : String(err)}`)
       }
     },
-    [activeSession, notify]
+    [activeSession, hubConfig.configured, notify]
   )
 
   const toggleNativeSkill = useCallback(
@@ -1196,6 +1243,8 @@ export function useAssistantStore() {
     saveSoulMd,
     localMemories,
     appendLocalMemory,
+    currentProjectCloudMemoryEnabled,
+    toggleProjectCloudMemoryRecall,
     nativeSkills,
     toggleNativeSkill,
     archiveDocs,

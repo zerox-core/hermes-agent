@@ -25,6 +25,8 @@ interface ModalsProps {
   soulMd: string
   memories: MemoryItem[]
   localMemories: LocalMemoryEntry[]
+  projectCloudMemoryEnabled: boolean
+  onToggleProjectCloudMemory: () => void
   devices: DeviceInfo[]
   minimizeToTray: boolean
   hubConfig: HubConnectionConfig
@@ -235,6 +237,26 @@ export function Modals(props: ModalsProps) {
                 L2 当前项目记忆{props.activeSessionTitle ? ` · ${props.activeSessionTitle.slice(0, 8)}` : ''}
               </button>
             </div>
+            {memoryScope === 'global' ? (
+              <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
+                正常记忆本地落盘后自动同步至云端 Hub（{props.hubConfig.configured ? '已连云端自动同步' : '配置 Hub 后自动同步'}）
+              </div>
+            ) : (
+              <div className="perm-row" style={{ padding: '6px 10px', borderRadius: 10, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
+                <div>
+                  <div style={{ fontWeight: 500, fontSize: 12.5 }}>当前项目调用云端记忆</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                    关闭后本项目仅读取自身项目记忆；所有正常记忆仍会自动存入云端
+                  </div>
+                </div>
+                <button
+                  className={`switch ${props.projectCloudMemoryEnabled ? 'on' : ''}`}
+                  onClick={props.onToggleProjectCloudMemory}
+                  type="button"
+                  aria-label="切换当前项目调用云端记忆"
+                />
+              </div>
+            )}
             <div style={{ display: 'flex', gap: 6 }}>
               <input
                 className="field-input"

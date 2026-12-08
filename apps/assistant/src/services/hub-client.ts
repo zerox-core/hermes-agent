@@ -106,4 +106,25 @@ export class HubClient {
       return null
     }
   }
+
+  async saveMemory(input: { content: string; scope: 'global' | 'project'; projectSlug?: string | null }): Promise<boolean> {
+    if (!isTauriRuntime()) return false
+    try {
+      await invokeNative('hub_request', {
+        method: 'POST',
+        path: '/api/memory',
+        body: {
+          content: input.scope === 'project' && input.projectSlug
+            ? `[project:${input.projectSlug}] ${input.content}`
+            : input.content,
+          channel: 'desktop',
+          scope: input.scope,
+          project_slug: input.projectSlug ?? null
+        }
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
 }
