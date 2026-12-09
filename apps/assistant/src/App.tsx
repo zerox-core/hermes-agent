@@ -8,17 +8,23 @@ import { Sidebar } from './components/Sidebar'
 import { TopBar } from './components/TopBar'
 import type { NativeSkillItem } from './services/hermes-harness'
 import { useAssistantStore } from './store/useAssistantStore'
+import type { ProjectItem } from './types/assistant'
 
 export function App() {
   const store = useAssistantStore()
   const [modal, setModal] = useState<ActiveModal>(null)
   const [settingsTab, setSettingsTab] = useState<ControlCenterTab>('gateway')
   const [editingSkillName, setEditingSkillName] = useState<string | null>(null)
+  const [editingProject, setEditingProject] = useState<ProjectItem | null>(null)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
 
   const editingSkill: NativeSkillItem | null = editingSkillName
     ? store.nativeSkills.find(s => s.name === editingSkillName) ?? { name: editingSkillName }
+    : null
+
+  const draftProject: ProjectItem | null = store.draftProjectId
+    ? store.projects.find(p => p.id === store.draftProjectId) ?? null
     : null
 
   const openControlCenter = (tab: ControlCenterTab = 'gateway') => {
@@ -31,6 +37,12 @@ export function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setModal('command')
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault()
+        store.setSidebarOpen(v => !v)
+      } else if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+        e.preventDefault()
+        store.setInspectorOpen(v => !v)
       } else if (e.key === 'Escape') {
         setModal(null)
         setModelPickerOpen(false)
@@ -38,23 +50,27 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [store.setInspectorOpen, store.setSidebarOpen])
 
   const activeTasks = store.sessions.filter(s => s.status === 'running' || s.status === 'waiting')
-  const windowLabel = store.activeSession ? store.activeSession.title : '新会话'
+  const windowLabel = store.activeSession ? store.activeSession.title : draftProject ? `新会话 · ${draftProject.name}` : '新会话'
   const totalMemoryCount = store.localMemories.length > 0 ? store.localMemories.length : store.memories.length
 
   return (
     <div className="app-shell">
       <TopBar
         endpoint={store.activeEndpoint}
+        cloudEnvMode={store.cloudEnvMode}
+        localBridgeEnabled={store.localBridgeEnabled}
         lease={store.lease}
         localGatewayWarm={store.localGatewayWarm}
         theme={store.theme}
+        sidebarOpen={store.sidebarOpen}
         inspectorOpen={store.inspectorOpen}
         activeTasks={activeTasks}
-        onSwitchEndpoint={store.switchEndpointIntent}
+        onToggleLocalBridge={() => void store.togglePermission('localBridge')}
         onSelectTheme={store.setTheme}
+        onToggleSidebar={() => store.setSidebarOpen(v => !v)}
         onToggleInspector={() => store.setInspectorOpen(v => !v)}
         onToggleMobileSidebar={() => setMobileSidebarOpen(v => !v)}
         onOpenCommand={() => setModal('command')}
@@ -64,10 +80,12 @@ export function App() {
         onPauseTask={store.pauseTask}
       />
 
-      <div className={`workbench ${store.inspectorOpen ? '' : 'inspector-closed'}`}>
+      <div className={`workbench ${store.sidebarOpen ? '' : 'sidebar-closed'} ${store.inspectorOpen ? '' : 'inspector-closed'}`}>
         <Sidebar
           mobileOpen={mobileSidebarOpen}
           todayTasks={store.todayTasks}
+          projects={store.projects}
+          draftProjectId={store.draftProjectId}
           sessions={store.sessions}
           activeSessionId={store.activeSessionId}
           searchQuery={store.searchQuery}
@@ -75,9 +93,14 @@ export function App() {
           devices={store.devices}
           deviceFilter={store.deviceFilter}
           onToggleToday={store.toggleTodayTask}
+          onOpenCronSettings={() => openControlCenter('cron')}
           onJumpSession={id => { store.selectSession(id); setMobileSidebarOpen(false) }}
           onDeleteSession={store.deleteSession}
-          onNewSession={() => { store.selectSession(null); setMobileSidebarOpen(false) }}
+          onNewSession={() => { store.startSessionInProject(null); setMobileSidebarOpen(false) }}
+          onCreateProject={() => { setEditingProject(null); setModal('project') }}
+          onEditProject={p => { setEditingProject(p); setModal('project') }}
+          onDeleteProject={store.deleteProject}
+          onNewSessionInProject={pid => { store.startSessionInProject(pid); setMobileSidebarOpen(false) }}
           onSearchChange={store.setSearchQuery}
           onToggleGroup={store.toggleGroup}
           onSelectDeviceFilter={store.setDeviceFilter}
@@ -89,6 +112,9 @@ export function App() {
           theme={store.theme}
           endpoint={store.activeEndpoint}
           draftEndpoint={store.draftEndpoint}
+          cloudEnvMode={store.cloudEnvMode}
+          draftProject={draftProject}
+          onClearDraftProject={() => store.startSessionInProject(null)}
           lease={store.lease}
           isStreaming={store.streamingSessionId !== null && store.streamingSessionId === store.activeSessionId}
           effectiveModel={store.effectiveModel}
@@ -97,7 +123,7 @@ export function App() {
           isWindowReasoningOverride={store.isWindowReasoningOverride}
           onOpenModelPicker={() => {
             setModelPickerOpen(true)
-            if (store.models.length <= 4 && store.models.some(m => m.model === 'hermes-large')) {
+            if (store.models.length === 0 && !store.modelsLoading) {
               void store.refreshModels()
             }
           }}
@@ -154,6 +180,7 @@ export function App() {
           onTriggerCronJob={store.triggerCronJob}
           onToggleCronJob={store.toggleCronJob}
           onOpenCronModal={() => openControlCenter('cron')}
+          onCollapseInspector={() => store.setInspectorOpen(false)}
         />
       </div>
 
@@ -161,6 +188,8 @@ export function App() {
         open={modelPickerOpen}
         windowLabel={windowLabel}
         models={store.models}
+        loading={store.modelsLoading}
+        error={store.modelsError}
         globalModel={store.globalModel}
         effectiveModel={store.effectiveModel}
         isWindowOverride={store.isWindowModelOverride}
@@ -168,13 +197,17 @@ export function App() {
         onSelectModel={store.applyModelSelection}
         onResetWindowOverride={store.resetWindowModelOverride}
         onRefreshModels={store.refreshModels}
+        onReconnectGateway={store.reconnectLocalGateway}
       />
 
       <Modals
         modal={modal}
         initialSettingsTab={settingsTab}
         editingSkill={editingSkill}
+        editingProject={editingProject}
         activeSessionTitle={store.activeSession?.title ?? null}
+        cloudEnvMode={store.cloudEnvMode}
+        sandboxHub={store.sandboxHub}
         persona={store.persona}
         soulMd={store.soulMd}
         memories={store.memories}
@@ -195,7 +228,11 @@ export function App() {
         onAppendLocalMemory={store.appendLocalMemory}
         onArchiveMemory={store.archiveMemory}
         onSaveGatewayConfig={store.saveLocalGatewayConfig}
+        onReconnectGateway={store.reconnectLocalGateway}
+        onChangeCloudEnvMode={store.setCloudEnvMode}
+        onSaveSandboxHub={store.saveSandboxHub}
         onSaveHubConnection={store.saveHubConnection}
+        onSaveProject={store.upsertProject}
         onLoadControlCenterData={store.loadControlCenterData}
         onSaveCustomEndpoint={store.saveCustomEndpoint}
         onDeleteCustomEndpoint={store.deleteCustomEndpoint}

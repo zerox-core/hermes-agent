@@ -24,6 +24,22 @@ pub struct ArchiveDocEntry {
     pub size: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectEntry {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    #[serde(default = "default_true")]
+    pub cloud_memory_enabled: bool,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
 fn sanitize_slug(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
@@ -242,4 +258,22 @@ pub fn save_pasted_attachment(
         .map_err(|e| format!("Invalid base64 payload: {e}"))?;
     fs::write(&target, bytes).map_err(|e| format!("Failed to save attachment: {e}"))?;
     Ok(target.to_string_lossy().to_string())
+}
+
+pub fn list_projects(hermes_home: &str) -> Result<Vec<ProjectEntry>, String> {
+    let p = PathBuf::from(hermes_home).join("assistant_projects.json");
+    if !p.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(&p).map_err(|e| format!("Failed to read assistant_projects.json: {e}"))?;
+    serde_json::from_str::<Vec<ProjectEntry>>(&raw).map_err(|e| format!("Invalid assistant_projects.json: {e}"))
+}
+
+pub fn save_projects(hermes_home: &str, projects: Vec<ProjectEntry>) -> Result<Vec<ProjectEntry>, String> {
+    let home = PathBuf::from(hermes_home);
+    fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    let p = home.join("assistant_projects.json");
+    let raw = serde_json::to_string_pretty(&projects).map_err(|e| e.to_string())?;
+    fs::write(&p, raw).map_err(|e| format!("Failed to write assistant_projects.json: {e}"))?;
+    Ok(projects)
 }

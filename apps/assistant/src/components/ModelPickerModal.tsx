@@ -32,6 +32,8 @@ interface ModelPickerModalProps {
   open: boolean
   windowLabel: string
   models: ModelOption[]
+  loading?: boolean
+  error?: string | null
   globalModel: ModelSelection
   effectiveModel: ModelSelection
   isWindowOverride: boolean
@@ -39,6 +41,7 @@ interface ModelPickerModalProps {
   onSelectModel: (choice: ModelSelection, scope: 'window' | 'global') => Promise<void>
   onResetWindowOverride: () => Promise<void>
   onRefreshModels: () => Promise<void>
+  onReconnectGateway?: () => Promise<void>
 }
 
 export function ModelPickerModal(props: ModelPickerModalProps) {
@@ -259,7 +262,25 @@ export function ModelPickerModal(props: ModelPickerModalProps) {
         </div>
 
         <div className="model-picker-list">
-          {filtered.length === 0 ? (
+          {(props.loading || refreshing) && displayPool.length === 0 ? (
+            <div style={{ padding: 28, textAlign: 'center', color: 'var(--text-secondary)', fontSize: 13 }}>
+              正在从本地网关拉取模型目录…
+            </div>
+          ) : props.error && displayPool.length === 0 ? (
+            <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-secondary)', fontSize: 13, display: 'flex', flexDirection: 'column', gap: 10, alignItems: 'center' }}>
+              <div>未能从本地网关拉取模型：{props.error}</div>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button className="btn-secondary" style={{ padding: '5px 12px', fontSize: 12 }} onClick={() => void handleRefresh()} type="button">
+                  重试拉取
+                </button>
+                {props.onReconnectGateway && (
+                  <button className="btn-primary" style={{ padding: '5px 12px', fontSize: 12 }} onClick={() => void props.onReconnectGateway!()} type="button">
+                    重连本地网关
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : filtered.length === 0 ? (
             <div style={{ padding: 24, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 13 }}>
               没有匹配的模型
             </div>

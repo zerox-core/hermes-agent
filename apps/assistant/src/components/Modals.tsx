@@ -8,21 +8,26 @@ import type {
   NativeSkillItem
 } from '../services/hermes-harness'
 import type {
+  CloudEnvMode,
   DeviceInfo,
   HubConnectionConfig,
   LeaseSnapshot,
   MemoryItem,
-  PersonaConfig
+  PersonaConfig,
+  ProjectItem
 } from '../types/assistant'
 
-export type ActiveModal = 'persona' | 'memory' | 'command' | 'settings' | 'skill' | null
+export type ActiveModal = 'persona' | 'memory' | 'command' | 'settings' | 'skill' | 'project' | null
 export type ControlCenterTab = 'gateway' | 'providers' | 'capabilities' | 'cron' | 'devices'
 
 interface ModalsProps {
   modal: ActiveModal
   initialSettingsTab: ControlCenterTab
   editingSkill: NativeSkillItem | null
+  editingProject: ProjectItem | null
   activeSessionTitle: string | null
+  cloudEnvMode: CloudEnvMode
+  sandboxHub: { baseUrl: string; namespace: string }
   persona: PersonaConfig
   soulMd: string
   memories: MemoryItem[]
@@ -48,7 +53,11 @@ interface ModalsProps {
   onAppendLocalMemory: (scope: 'global' | 'project', note: string) => Promise<void>
   onArchiveMemory: (id: string) => void
   onSaveGatewayConfig: (hermesHome: string, launcherPath: string) => Promise<void>
+  onReconnectGateway: () => Promise<void>
+  onChangeCloudEnvMode: (mode: CloudEnvMode) => void
+  onSaveSandboxHub: (baseUrl: string, namespace: string) => void
   onSaveHubConnection: (input: { baseUrl: string; token?: string; deviceName?: string }) => Promise<void>
+  onSaveProject: (input: { id?: string; name: string; path: string; cloudMemoryEnabled: boolean }) => Promise<void>
   onLoadControlCenterData: () => Promise<void>
   onSaveCustomEndpoint: (payload: CustomEndpointPayload) => Promise<void>
   onDeleteCustomEndpoint: (endpointId: string) => Promise<void>
@@ -82,6 +91,31 @@ export function Modals(props: ModalsProps) {
   const [cronName, setCronName] = useState('')
   const [cronSchedule, setCronSchedule] = useState('0 21 * * *')
   const [cronPrompt, setCronPrompt] = useState('')
+
+  // Project editor state
+  const [projName, setProjName] = useState('')
+  const [projPath, setProjPath] = useState('')
+  const [projCloudMem, setProjCloudMem] = useState(true)
+  const [sbUrl, setSbUrl] = useState(props.sandboxHub.baseUrl)
+  const [sbNs, setSbNs] = useState(props.sandboxHub.namespace)
+
+  useEffect(() => {
+    if (props.modal !== 'project') return
+    if (props.editingProject) {
+      setProjName(props.editingProject.name)
+      setProjPath(props.editingProject.path)
+      setProjCloudMem(props.editingProject.cloudMemoryEnabled)
+    } else {
+      setProjName('')
+      setProjPath('F:\\hermes\\hermes-agent')
+      setProjCloudMem(true)
+    }
+  }, [props.modal, props.editingProject])
+
+  useEffect(() => {
+    setSbUrl(props.sandboxHub.baseUrl)
+    setSbNs(props.sandboxHub.namespace)
+  }, [props.sandboxHub.baseUrl, props.sandboxHub.namespace])
 
   // Skill editor state
   const [skillName, setSkillName] = useState('')
@@ -213,6 +247,54 @@ export function Modals(props: ModalsProps) {
         className={`modal-card ${props.modal === 'settings' || props.modal === 'skill' ? 'control-center-modal' : ''}`}
         onClick={e => e.stopPropagation()}
       >
+        {props.modal === 'project' && (
+          <>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong>{props.editingProject ? `编辑项目 · ${props.editingProject.name}` : '新建本地项目工作区'}</strong>
+              <button className="icon-sq-btn" onClick={props.onClose} type="button">×</button>
+            </div>
+            <input
+              className="field-input"
+              value={projName}
+              onChange={e => setProjName(e.target.value)}
+              placeholder="项目名称（如 hermes-agent / 个人博客）"
+            />
+            <input
+              className="field-input"
+              value={projPath}
+              onChange={e => setProjPath(e.target.value)}
+              placeholder="本机工作目录路径（如 F:\hermes\hermes-agent）"
+            />
+            <div className="perm-row" style={{ padding: '6px 10px', borderRadius: 10, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
+              <div>
+                <div style={{ fontWeight: 500, fontSize: 12.5 }}>允许该项目调用云端记忆</div>
+                <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>关闭后该项目仅读取本机项目记忆；常规记忆仍可按全局设置同步</div>
+              </div>
+              <button className={`switch ${projCloudMem ? 'on' : ''}`} onClick={() => setProjCloudMem(v => !v)} type="button" />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="btn-secondary" onClick={props.onClose} type="button">取消</button>
+              <button
+                className="btn-primary"
+                disabled={!projName.trim() || !projPath.trim()}
+                onClick={() => {
+                  void props
+                    .onSaveProject({
+                      id: props.editingProject?.id,
+                      name: projName.trim(),
+                      path: projPath.trim(),
+                      cloudMemoryEnabled: projCloudMem
+                    })
+                    .then(() => props.onClose())
+                }}
+                type="button"
+              >
+                {props.editingProject ? '保存项目' : '创建项目'}
+              </button>
+            </div>
+          </>
+        )}
+
         {props.modal === 'skill' && (
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -498,7 +580,18 @@ export function Modals(props: ModalsProps) {
                     </div>
                     <input className="field-input" value={gwHome} onChange={e => setGwHome(e.target.value)} placeholder="HERMES_HOME（例如 F:\hermes）" />
                     <input className="field-input" value={gwLauncher} onChange={e => setGwLauncher(e.target.value)} placeholder="启动器路径（例如 F:\hermes\bin\hermes.exe）" />
-                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                      <button
+                        className="btn-secondary"
+                        disabled={gwSaving}
+                        onClick={() => {
+                          setGwSaving(true)
+                          void props.onReconnectGateway().finally(() => setGwSaving(false))
+                        }}
+                        type="button"
+                      >
+                        重连本地网关
+                      </button>
                       <button
                         className="btn-primary"
                         disabled={gwSaving}
@@ -514,29 +607,67 @@ export function Modals(props: ModalsProps) {
                   </div>
 
                   <div className="panel-card" style={{ gap: 8 }}>
-                    <strong style={{ fontSize: 13 }}>2. 云端 Hub（跨端同步，可选）</strong>
-                    <input className="field-input" value={hubUrl} onChange={e => setHubUrl(e.target.value)} placeholder="Hub 地址（例如 https://hub.example.com）" />
-                    <input className="field-input" type="password" value={hubToken} onChange={e => setHubToken(e.target.value)} placeholder="Desktop Owner Token（仅存于原生安全层）" />
-                    <input className="field-input" value={deviceName} onChange={e => setDeviceName(e.target.value)} placeholder="设备展示名（如 Windows 桌面）" />
-                    <div className="perm-row">
-                      <div>
-                        <div style={{ fontWeight: 500 }}>演示“主助手只读横幅”</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>模拟他端占用租约时的接管体验</div>
-                      </div>
-                      <button className={`switch ${props.lease.readOnly ? 'on' : ''}`} onClick={props.onToggleReadOnlyDemo} type="button" aria-label="切换只读演示" />
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                    <strong style={{ fontSize: 13 }}>2. 云端环境隔离（防污染生产）</strong>
+                    <div className="model-scope-seg" style={{ width: 'fit-content' }}>
                       <button
-                        className="btn-primary"
-                        onClick={() => {
-                          void props.onSaveHubConnection({ baseUrl: hubUrl, token: hubToken, deviceName })
-                          setHubToken('')
-                        }}
+                        className={`model-scope-btn ${props.cloudEnvMode === 'local_only' ? 'active' : ''}`}
+                        onClick={() => props.onChangeCloudEnvMode('local_only')}
                         type="button"
                       >
-                        保存 Hub 配置
+                        本地仅开发
+                      </button>
+                      <button
+                        className={`model-scope-btn ${props.cloudEnvMode === 'sandbox' ? 'active' : ''}`}
+                        onClick={() => props.onChangeCloudEnvMode('sandbox')}
+                        type="button"
+                      >
+                        云端测试沙盒
+                      </button>
+                      <button
+                        className={`model-scope-btn ${props.cloudEnvMode === 'production' ? 'active' : ''}`}
+                        onClick={() => props.onChangeCloudEnvMode('production')}
+                        type="button"
+                      >
+                        云端生产环境
                       </button>
                     </div>
+                    {props.cloudEnvMode === 'local_only' && (
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                        当前已隔离生产云端：所有会话与记忆仅保存在本机 `F:\hermes`，不会向生产服务器写入任何测试数据。
+                      </div>
+                    )}
+                    {props.cloudEnvMode === 'sandbox' && (
+                      <>
+                        <div className="form-grid-2">
+                          <input className="field-input" value={sbUrl} onChange={e => setSbUrl(e.target.value)} placeholder="测试沙盒 Hub 地址（可选）" />
+                          <input className="field-input" value={sbNs} onChange={e => setSbNs(e.target.value)} placeholder="隔离命名空间（默认 dev-test）" />
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                          <button className="btn-primary" onClick={() => props.onSaveSandboxHub(sbUrl, sbNs)} type="button">
+                            保存沙盒配置
+                          </button>
+                        </div>
+                      </>
+                    )}
+                    {props.cloudEnvMode === 'production' && (
+                      <>
+                        <input className="field-input" value={hubUrl} onChange={e => setHubUrl(e.target.value)} placeholder="生产 Hub 地址（例如 https://hub.example.com）" />
+                        <input className="field-input" type="password" value={hubToken} onChange={e => setHubToken(e.target.value)} placeholder="Desktop Owner Token（仅存于原生安全层）" />
+                        <input className="field-input" value={deviceName} onChange={e => setDeviceName(e.target.value)} placeholder="设备展示名（如 Windows 桌面）" />
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                          <button
+                            className="btn-primary"
+                            onClick={() => {
+                              void props.onSaveHubConnection({ baseUrl: hubUrl, token: hubToken, deviceName })
+                              setHubToken('')
+                            }}
+                            type="button"
+                          >
+                            保存生产 Hub 配置
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </>
               )}

@@ -36,6 +36,7 @@ interface InspectorProps {
   onTriggerCronJob: (jobId: string) => Promise<void>
   onToggleCronJob: (jobId: string, paused: boolean) => Promise<void>
   onOpenCronModal: () => void
+  onCollapseInspector: () => void
 }
 
 export function Inspector(props: InspectorProps) {
@@ -65,9 +66,21 @@ export function Inspector(props: InspectorProps) {
 
   return (
     <aside className="inspector">
-      <div className="mode-seg" role="tablist">
-        <button className={`mode-seg-btn ${props.rightMode === 'assistant' ? 'active' : ''}`} onClick={() => props.onChangeRightMode('assistant')} type="button">助手</button>
-        <button className={`mode-seg-btn ${props.rightMode === 'workbench' ? 'active' : ''}`} onClick={() => props.onChangeRightMode('workbench')} type="button">工作台</button>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div className="mode-seg" role="tablist" style={{ flex: 1 }}>
+          <button className={`mode-seg-btn ${props.rightMode === 'assistant' ? 'active' : ''}`} onClick={() => props.onChangeRightMode('assistant')} type="button">助手</button>
+          <button className={`mode-seg-btn ${props.rightMode === 'workbench' ? 'active' : ''}`} onClick={() => props.onChangeRightMode('workbench')} type="button">工作台</button>
+        </div>
+        <button
+          className="icon-sq-btn"
+          style={{ width: 28, height: 28, fontSize: 12, flexShrink: 0 }}
+          onClick={props.onCollapseInspector}
+          title="收起右侧面板 (Ctrl+\)"
+          type="button"
+          aria-label="收起右侧面板"
+        >
+          »
+        </button>
       </div>
 
       {props.rightMode === 'assistant' ? (
@@ -183,10 +196,15 @@ export function Inspector(props: InspectorProps) {
 
           {props.assistantTab === 'permissions' && (
             <div className="panel-card">
-              {[['localFiles', '本地文件读写', '仅在本地会话按需启用'], ['webSearch', '联网检索', '查询实时资料与网页摘要'], ['crossMemory', '跨端记忆写入', '同步至 Android / 飞书 / Web'], ['autoBrief', '免审批自动推送', '关闭时飞书简报需你确认']].map(([key, title, desc]) => (
+              {[
+                ['localBridge', '云端会话本机桥接', '跨端对话时按需调用本机桌面文件与工具'],
+                ['webSearch', '免 Key 联网检索兜底', '直写网关 config.yaml (web.keyless_rescue)'],
+                ['crossMemory', '正常记忆自动同步', '非本地开发模式下自动写入云端 Hub'],
+                ['yoloMode', '本会话免审批 (YOLO)', '关闭时涉及本机命令/写文件均先弹窗确认']
+              ].map(([key, title, desc]) => (
                 <div key={key} className="perm-row">
                   <div><div style={{ fontWeight: 500 }}>{title}</div><div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{desc}</div></div>
-                  <button className={`switch ${props.permissions[key] ? 'on' : ''}`} onClick={() => props.onTogglePermission(key)} type="button" aria-label={title} />
+                  <button className={`switch ${props.permissions[key] ? 'on' : ''}`} onClick={() => void props.onTogglePermission(key)} type="button" aria-label={title} />
                 </div>
               ))}
             </div>

@@ -18,6 +18,7 @@ import type {
   AssistantSession,
   AssistantTab,
   ChatMessage,
+  CloudEnvMode,
   DeviceId,
   DeviceInfo,
   EndpointKind,
@@ -26,6 +27,7 @@ import type {
   MemoryItem,
   ModelOption,
   PersonaConfig,
+  ProjectItem,
   RightPanelMode,
   ThemeMode,
   TodayTask,
@@ -37,13 +39,6 @@ const INITIAL_MODELS: ModelOption[] = [
   { id: 'Hermes · Fast', provider: 'hermes', model: 'hermes-fast', desc: '极速响应 · 轻量问答与摘要' },
   { id: 'Claude · Sonnet', provider: 'anthropic', model: 'claude-sonnet', desc: '长文写作与细致推理' },
   { id: 'Local · Qwen', provider: 'local', model: 'qwen-local', desc: '本机离线隐私模型' }
-]
-
-const INITIAL_DEVICES: DeviceInfo[] = [
-  { id: 'desktop', label: '桌面', channel: '桌面', detail: '桌面端在线 · 当前设备' },
-  { id: 'web', label: '网页', channel: '网页', detail: 'Web 端在线 · 5 分钟前同步' },
-  { id: 'feishu', label: '飞书', channel: '飞书', detail: '飞书异步通道在线' },
-  { id: 'android', label: 'Android', channel: 'Android', detail: 'Android 端在线' }
 ]
 
 const INITIAL_TODAY: TodayTask[] = [
@@ -97,6 +92,46 @@ const harness = new HermesHarnessClient()
 const SESSION_MODELS_STORAGE_KEY = 'hermes_assistant_session_models_v1'
 const SESSION_REASONING_STORAGE_KEY = 'hermes_assistant_session_reasoning_v1'
 const PROJECT_CLOUD_MEM_KEY = 'hermes_assistant_project_cloud_mem_v1'
+const CLOUD_ENV_MODE_KEY = 'hermes_assistant_cloud_env_mode_v1'
+const SANDBOX_HUB_KEY = 'hermes_assistant_sandbox_hub_v1'
+const PROJECTS_PREVIEW_KEY = 'hermes_assistant_projects_preview_v1'
+
+function loadCloudEnvMode(): CloudEnvMode {
+  try {
+    const raw = window.localStorage.getItem(CLOUD_ENV_MODE_KEY)
+    if (raw === 'local_only' || raw === 'sandbox' || raw === 'production') return raw
+  } catch {
+    // ignore
+  }
+  return 'local_only'
+}
+
+function loadSandboxHub(): { baseUrl: string; namespace: string } {
+  try {
+    const raw = window.localStorage.getItem(SANDBOX_HUB_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as { baseUrl?: string; namespace?: string }
+      return {
+        baseUrl: typeof parsed.baseUrl === 'string' ? parsed.baseUrl : '',
+        namespace: typeof parsed.namespace === 'string' && parsed.namespace.trim() ? parsed.namespace : 'dev-test'
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { baseUrl: '', namespace: 'dev-test' }
+}
+
+function loadPreviewProjects(): ProjectItem[] {
+  try {
+    const raw = window.localStorage.getItem(PROJECTS_PREVIEW_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw) as ProjectItem[]
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
 
 function loadProjectCloudMemPrefs(): Record<string, boolean> {
   try {
@@ -163,11 +198,14 @@ function persistSessionModelOverrides(map: Record<string, ModelSelection>): void
 export function useAssistantStore() {
   const [theme, setTheme] = useState<ThemeMode>('dark')
   const [draftEndpoint, setDraftEndpoint] = useState<EndpointKind>('local')
-  const [models, setModels] = useState<ModelOption[]>(INITIAL_MODELS)
-  const [globalModel, setGlobalModel] = useState<ModelSelection>({
-    provider: INITIAL_MODELS[0].provider,
-    model: INITIAL_MODELS[0].model
-  })
+  const [models, setModels] = useState<ModelOption[]>(() => (harness.isAvailable() ? [] : INITIAL_MODELS))
+  const [modelsLoading, setModelsLoading] = useState<boolean>(() => harness.isAvailable())
+  const [modelsError, setModelsError] = useState<string | null>(null)
+  const [globalModel, setGlobalModel] = useState<ModelSelection>(() =>
+    harness.isAvailable()
+      ? { provider: '', model: '' }
+      : { provider: INITIAL_MODELS[0].provider, model: INITIAL_MODELS[0].model }
+  )
   const [sessionModelOverrides, setSessionModelOverrides] = useState<Record<string, ModelSelection>>(() =>
     loadSessionModelOverrides()
   )
@@ -201,7 +239,13 @@ export function useAssistantStore() {
     apiOrigin: null,
     running: false
   })
+  const [sidebarOpen, setSidebarOpen] = useState(true)
   const [inspectorOpen, setInspectorOpen] = useState(true)
+  const [projects, setProjects] = useState<ProjectItem[]>(() => (harness.isAvailable() ? [] : loadPreviewProjects()))
+  const [draftProjectId, setDraftProjectId] = useState<string | null>(null)
+  const [cloudEnvMode, setCloudEnvModeState] = useState<CloudEnvMode>(() => loadCloudEnvMode())
+  const [sandboxHub, setSandboxHubState] = useState<{ baseUrl: string; namespace: string }>(() => loadSandboxHub())
+  const [localBridgeEnabled, setLocalBridgeEnabled] = useState(true)
   const [rightMode, setRightMode] = useState<RightPanelMode>('assistant')
   const [assistantTab, setAssistantTab] = useState<AssistantTab>('identity')
   const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>('files')
@@ -209,9 +253,9 @@ export function useAssistantStore() {
   const [searchQuery, setSearchQuery] = useState('')
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
-  const [sessions, setSessions] = useState<AssistantSession[]>(DEMO_SESSIONS)
-  const [todayTasks, setTodayTasks] = useState<TodayTask[]>(INITIAL_TODAY)
-  const [memories, setMemories] = useState<MemoryItem[]>(INITIAL_MEMORIES)
+  const [sessions, setSessions] = useState<AssistantSession[]>(() => (harness.isAvailable() ? [PINNED_MAIN_SESSION] : DEMO_SESSIONS))
+  const [todayTasks, setTodayTasks] = useState<TodayTask[]>(() => (harness.isAvailable() ? [] : INITIAL_TODAY))
+  const [memories, setMemories] = useState<MemoryItem[]>(() => (harness.isAvailable() ? [] : INITIAL_MEMORIES))
   const [persona, setPersona] = useState<PersonaConfig>({
     name: 'Hermes · 个人助理',
     shortName: 'Hermes',
@@ -225,10 +269,10 @@ export function useAssistantStore() {
     reminder: true
   })
   const [permissions, setPermissions] = useState<Record<string, boolean>>({
-    localFiles: true,
+    localBridge: true,
     webSearch: true,
     crossMemory: true,
-    autoBrief: false
+    yoloMode: false
   })
   const [outlineDoc, setOutlineDoc] = useState('# 项目大纲\n\n原生 Hermes Harness 已接通。')
   const [hubConfig, setHubConfig] = useState<HubConnectionConfig>({
@@ -266,6 +310,7 @@ export function useAssistantStore() {
     const mapped: AssistantSession[] = list.map(row => ({
       id: row.id,
       group: row.cwd ? row.cwd.split(/[\\/]/).filter(Boolean).pop() || 'Hermes 会话' : 'Hermes 会话',
+      cwd: row.cwd ?? null,
       title: row.title?.trim() || `会话 ${row.id.slice(0, 8)}`,
       subtitle: row.last_active
         ? new Date(row.last_active * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -406,19 +451,57 @@ export function useAssistantStore() {
         if (gwCfg) setGatewayConfig(gwCfg)
         await harness.connect()
         setHarnessConnected(true)
-        const [modelInfo, modelOpts, loadedSoul, loadedMems, loadedSkills, loadedDocs, loadedCron] = await Promise.all([
+        setModelsLoading(true)
+        setModelsError(null)
+        const fetchModelsWithRetry = async () => {
+          try {
+            const opts = await harness.getModelOptions()
+            if (Array.isArray(opts) && opts.length > 0) return { opts, err: null as string | null }
+          } catch (firstErr) {
+            await new Promise(resolve => window.setTimeout(resolve, 1200))
+            try {
+              const opts = await harness.getModelOptions(true)
+              return { opts, err: null as string | null }
+            } catch (secondErr) {
+              return {
+                opts: [] as Awaited<ReturnType<typeof harness.getModelOptions>>,
+                err: secondErr instanceof Error ? secondErr.message : String(firstErr)
+              }
+            }
+          }
+          await new Promise(resolve => window.setTimeout(resolve, 1200))
+          try {
+            const opts = await harness.getModelOptions(true)
+            return { opts, err: null as string | null }
+          } catch (retryErr) {
+            return {
+              opts: [] as Awaited<ReturnType<typeof harness.getModelOptions>>,
+              err: retryErr instanceof Error ? retryErr.message : String(retryErr)
+            }
+          }
+        }
+        const [modelInfo, modelFetchRes, loadedSoul, loadedMems, loadedSkills, loadedDocs, loadedCron, loadedProjects, loadedCfg] = await Promise.all([
           harness.getModelInfo().catch(() => null),
-          harness.getModelOptions().catch(() => []),
+          fetchModelsWithRetry(),
           harness.readSoulMd().catch(() => ''),
           harness.listLocalMemories(null).catch(() => []),
           harness.listSkills().catch(() => []),
           harness.listArchiveDocs().catch(() => []),
           harness.listCronJobs().catch(() => []),
+          harness.listProjects().catch(() => []),
+          harness.getGatewayConfig().catch(() => ({}) as Record<string, unknown>),
           refreshNativeSessions().catch(() => undefined)
         ])
+        const modelOpts = modelFetchRes.opts
         if (loadedSoul) setSoulMd(loadedSoul)
         if (Array.isArray(loadedMems)) setLocalMemories(loadedMems)
         if (Array.isArray(loadedSkills)) setNativeSkills(loadedSkills)
+        if (Array.isArray(loadedProjects)) setProjects(loadedProjects)
+        if (loadedCfg && typeof loadedCfg === 'object') {
+          setRawGatewayConfig(loadedCfg)
+          const webObj = (loadedCfg.web as Record<string, unknown> | undefined) ?? {}
+          setPermissions(prev => ({ ...prev, webSearch: webObj.keyless_rescue !== false }))
+        }
         if (Array.isArray(loadedDocs) && loadedDocs.length > 0) {
           setArchiveDocs(loadedDocs)
           setActiveDocName(loadedDocs[0].name)
@@ -446,6 +529,9 @@ export function useAssistantStore() {
               desc: o.provider!
             }))
           if (mappedOpts.length > 0) setModels(mappedOpts)
+          setModelsError(null)
+        } else if (modelFetchRes.err) {
+          setModelsError(modelFetchRes.err)
         }
         if (modelInfo?.model) {
           setGlobalModel({
@@ -453,9 +539,13 @@ export function useAssistantStore() {
             model: modelInfo.model
           })
         }
+        setModelsLoading(false)
         notify(`原生 Hermes 网关已连接 (${st.apiOrigin ?? 'ready'})`)
       } catch (err) {
-        notify(`连接本地网关失败：${err instanceof Error ? err.message : String(err)}`)
+        const msg = err instanceof Error ? err.message : String(err)
+        setModelsError(msg)
+        setModelsLoading(false)
+        notify(`连接本地网关失败：${msg}`)
       }
     })()
 
@@ -567,7 +657,9 @@ export function useAssistantStore() {
           if (!uiSessionId || uiSessionId === 'main' || !runtimeId) {
             const overrideForNew = uiSessionId ? sessionModelOverrides[uiSessionId] : draftModelOverride
             const reasoningForNew = uiSessionId ? sessionReasoningOverrides[uiSessionId] : draftReasoningOverride
+            const targetProject = !uiSessionId && draftProjectId ? projects.find(p => p.id === draftProjectId) ?? null : null
             const created = await harness.createSession({
+              cwd: targetProject?.path,
               model: overrideForNew?.model,
               provider: overrideForNew?.provider,
               reasoningEffort: reasoningForNew ?? undefined
@@ -589,7 +681,8 @@ export function useAssistantStore() {
               }
               const newSess: AssistantSession = {
                 id: uiSessionId,
-                group: 'Hermes 会话',
+                group: targetProject?.name || 'Hermes 会话',
+                cwd: targetProject?.path ?? null,
                 title: content.slice(0, 16),
                 subtitle: '思考中…',
                 status: 'running',
@@ -600,6 +693,7 @@ export function useAssistantStore() {
               runtimeMapRef.current.set(uiSessionId, runtimeId)
               setSessions(prev => [prev[0], newSess, ...prev.slice(1)])
               setActiveSessionId(uiSessionId)
+              setDraftProjectId(null)
             } else {
               runtimeMapRef.current.set(uiSessionId, runtimeId)
               setSessions(prev =>
@@ -631,6 +725,10 @@ export function useAssistantStore() {
       }
 
       // Fallback / Cloud Hub path
+      if (activeEndpoint === 'cloud' && cloudEnvMode === 'local_only') {
+        notify('当前为「本地仅开发」模式，已阻止发往生产云端（可在连接设置切到测试沙盒）')
+        return
+      }
       const targetSessionId = activeSession ? activeSession.id : `s_${Date.now()}`
       const result = await transport.sendMessage({
         sessionId: targetSessionId,
@@ -663,7 +761,7 @@ export function useAssistantStore() {
         )
       }
     },
-    [activeSession, activeEndpoint, draftModelOverride, draftReasoningOverride, lease, notify, sessionModelOverrides, sessionReasoningOverrides]
+    [activeSession, activeEndpoint, cloudEnvMode, draftModelOverride, draftProjectId, draftReasoningOverride, lease, notify, projects, sessionModelOverrides, sessionReasoningOverrides]
   )
 
   const interruptTurn = useCallback(async () => {
@@ -857,6 +955,8 @@ export function useAssistantStore() {
       notify('浏览器预览模式使用演示模型列表')
       return
     }
+    setModelsLoading(true)
+    setModelsError(null)
     try {
       const [info, opts] = await Promise.all([
         harness.getModelInfo().catch(() => null),
@@ -877,9 +977,14 @@ export function useAssistantStore() {
       if (info?.model) {
         setGlobalModel({ provider: info.provider ?? '', model: info.model })
       }
+      setModelsError(null)
       notify(`已刷新模型目录（共 ${opts.length} 个模型）`)
     } catch (err) {
-      notify(`刷新模型失败：${err instanceof Error ? err.message : String(err)}`)
+      const msg = err instanceof Error ? err.message : String(err)
+      setModelsError(msg)
+      notify(`刷新模型失败：${msg}`)
+    } finally {
+      setModelsLoading(false)
     }
   }, [notify])
 
@@ -1111,23 +1216,30 @@ export function useAssistantStore() {
         await harness.appendLocalMemory(scope, note, slug)
         const refreshed = await harness.listLocalMemories(slug)
         setLocalMemories(refreshed)
-        const syncedCloud = hubConfig.configured
-          ? await transport.hub.saveMemory({ content: note, scope, projectSlug: scope === 'project' ? slug : null })
+        const allowCloudSync = cloudEnvMode !== 'local_only' && permissions.crossMemory !== false && hubConfig.configured
+        const syncedCloud = allowCloudSync
+          ? await transport.hub.saveMemory({
+              content: cloudEnvMode === 'sandbox' ? `[${sandboxHub.namespace}] ${note}` : note,
+              scope,
+              projectSlug: scope === 'project' ? slug : null
+            })
           : false
         notify(
-          scope === 'global'
-            ? syncedCloud
-              ? '已写入 L1 全局记忆并自动同步云端 Hub'
-              : '已写入 L1 全局记忆（配置 Hub 后将自动同步云端）'
-            : syncedCloud
-              ? '已写入 L2 项目记忆并备份至云端 Hub'
-              : '已写入 L2 当前项目记忆'
+          cloudEnvMode === 'local_only'
+            ? `已写入本地 ${scope === 'global' ? 'L1 全局' : 'L2 项目'}记忆（当前为本地开发模式，未触碰生产云端）`
+            : scope === 'global'
+              ? syncedCloud
+                ? `已写入 L1 全局记忆并同步至${cloudEnvMode === 'sandbox' ? '测试沙盒' : '云端 Hub'}`
+                : '已写入 L1 全局记忆（配置 Hub 后将自动同步）'
+              : syncedCloud
+                ? `已写入 L2 项目记忆并备份至${cloudEnvMode === 'sandbox' ? '测试沙盒' : '云端 Hub'}`
+                : '已写入 L2 当前项目记忆'
         )
       } catch (err) {
         notify(`写入记忆失败：${err instanceof Error ? err.message : String(err)}`)
       }
     },
-    [activeSession, hubConfig.configured, notify]
+    [activeSession, cloudEnvMode, hubConfig.configured, notify, permissions.crossMemory, sandboxHub.namespace]
   )
 
   const toggleNativeSkill = useCallback(
@@ -1269,9 +1381,224 @@ export function useAssistantStore() {
     [activeSessionId, notify, refreshNativeSessions]
   )
 
+  const setCloudEnvMode = useCallback(
+    (mode: CloudEnvMode) => {
+      setCloudEnvModeState(mode)
+      try {
+        window.localStorage.setItem(CLOUD_ENV_MODE_KEY, mode)
+      } catch {
+        // ignore
+      }
+      if (mode === 'local_only') {
+        setDraftEndpoint('local')
+        notify('已切为「本地仅开发」模式（所有操作仅留本机，绝不触碰生产云端）')
+      } else if (mode === 'sandbox') {
+        notify(`已切为「云端测试沙盒」（命名空间：${sandboxHub.namespace}）`)
+      } else {
+        notify('已切为「云端生产环境」模式')
+      }
+    },
+    [notify, sandboxHub.namespace]
+  )
+
+  const saveSandboxHub = useCallback(
+    (baseUrl: string, namespace: string) => {
+      const next = { baseUrl: baseUrl.trim(), namespace: namespace.trim() || 'dev-test' }
+      setSandboxHubState(next)
+      try {
+        window.localStorage.setItem(SANDBOX_HUB_KEY, JSON.stringify(next))
+      } catch {
+        // ignore
+      }
+      notify(`已保存测试沙盒配置（命名空间：${next.namespace}）`)
+    },
+    [notify]
+  )
+
+  const persistProjects = useCallback(
+    async (next: ProjectItem[]) => {
+      setProjects(next)
+      if (!harness.isAvailable()) {
+        try {
+          window.localStorage.setItem(PROJECTS_PREVIEW_KEY, JSON.stringify(next))
+        } catch {
+          // ignore
+        }
+        return
+      }
+      await harness.saveProjects(next)
+    },
+    []
+  )
+
+  const upsertProject = useCallback(
+    async (input: { id?: string; name: string; path: string; cloudMemoryEnabled: boolean }) => {
+      const trimmedName = input.name.trim()
+      const trimmedPath = input.path.trim()
+      if (!trimmedName || !trimmedPath) return
+      const existingIdx = input.id ? projects.findIndex(p => p.id === input.id) : -1
+      let next: ProjectItem[]
+      if (existingIdx >= 0) {
+        next = projects.map((p, idx) =>
+          idx === existingIdx
+            ? { ...p, name: trimmedName, path: trimmedPath, cloudMemoryEnabled: input.cloudMemoryEnabled }
+            : p
+        )
+      } else {
+        const created: ProjectItem = {
+          id: `proj_${Date.now()}`,
+          name: trimmedName,
+          path: trimmedPath,
+          cloudMemoryEnabled: input.cloudMemoryEnabled,
+          createdAt: Math.floor(Date.now() / 1000)
+        }
+        next = [created, ...projects]
+      }
+      try {
+        await persistProjects(next)
+        notify(existingIdx >= 0 ? `已更新项目「${trimmedName}」` : `已新建项目「${trimmedName}」`)
+      } catch (err) {
+        notify(`保存项目失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [notify, persistProjects, projects]
+  )
+
+  const deleteProject = useCallback(
+    async (projectId: string) => {
+      const target = projects.find(p => p.id === projectId)
+      const next = projects.filter(p => p.id !== projectId)
+      if (draftProjectId === projectId) setDraftProjectId(null)
+      try {
+        await persistProjects(next)
+        notify(`已移除项目「${target?.name ?? projectId}」（本机磁盘目录不受影响）`)
+      } catch (err) {
+        notify(`移除项目失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [draftProjectId, notify, persistProjects, projects]
+  )
+
+  const startSessionInProject = useCallback(
+    (projectId: string | null) => {
+      setActiveSessionId(null)
+      setDraftProjectId(projectId)
+      setDraftEndpoint('local')
+      if (projectId) {
+        const proj = projects.find(p => p.id === projectId)
+        if (proj) notify(`新会话已绑定项目「${proj.name}」(${proj.path})`)
+      }
+    },
+    [notify, projects]
+  )
+
+  const reconnectLocalGateway = useCallback(async () => {
+    if (!harness.isAvailable()) {
+      notify('浏览器预览模式无本地网关')
+      return
+    }
+    try {
+      const st = await harness.ensureGateway(true)
+      setLocalGatewayWarm(st.running)
+      setGatewayConfig(prev => ({ ...prev, apiOrigin: st.apiOrigin, running: st.running, launcherPath: st.launcherPath }))
+      await harness.connect()
+      setHarnessConnected(true)
+      await Promise.all([refreshModels(), refreshNativeSessions().catch(() => undefined)])
+      notify(`本地网关已重新连接 (${st.apiOrigin ?? 'ready'})`)
+    } catch (err) {
+      notify(`重连本地网关失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }, [notify, refreshModels, refreshNativeSessions])
+
+  const togglePermission = useCallback(
+    async (k: string) => {
+      const nextVal = !permissions[k]
+      setPermissions(prev => ({ ...prev, [k]: nextVal }))
+      if (k === 'localBridge') {
+        setLocalBridgeEnabled(nextVal)
+        notify(nextVal ? '已挂载云端会话本机桥接（跨端会话可按需调用本机文件/工具）' : '已关闭云端会话本机桥接')
+        return
+      }
+      if (k === 'crossMemory') {
+        notify(nextVal ? '已开启正常记忆自动同步云端' : '已暂停记忆自动同步云端（仅存本机）')
+        return
+      }
+      if (k === 'webSearch' && harness.isAvailable()) {
+        try {
+          const current = await harness.getGatewayConfig().catch(() => rawGatewayConfig)
+          const nextCfg = {
+            ...current,
+            web: {
+              ...((current.web as Record<string, unknown> | undefined) ?? {}),
+              keyless_rescue: nextVal
+            }
+          }
+          await harness.updateGatewayConfig(nextCfg)
+          setRawGatewayConfig(nextCfg)
+          notify(nextVal ? '已开启网关免 Key 联网检索兜底' : '已关闭网关免 Key 联网检索兜底')
+        } catch (err) {
+          setPermissions(prev => ({ ...prev, [k]: !nextVal }))
+          notify(`写入联网配置失败：${err instanceof Error ? err.message : String(err)}`)
+        }
+        return
+      }
+      if (k === 'yoloMode' && harness.isAvailable()) {
+        const runtimeId = activeSessionId ? runtimeMapRef.current.get(activeSessionId) : undefined
+        if (runtimeId) {
+          try {
+            await harness.setSessionYolo(runtimeId, nextVal)
+            notify(nextVal ? '当前会话已开启免审批模式 (YOLO)' : '当前会话已恢复工具执行前审批')
+          } catch (err) {
+            setPermissions(prev => ({ ...prev, [k]: !nextVal }))
+            notify(`切换审批策略失败：${err instanceof Error ? err.message : String(err)}`)
+          }
+        } else {
+          notify(nextVal ? '已记录免审批偏好（进入会话后生效）' : '已恢复默认执行前审批')
+        }
+      }
+    },
+    [activeSessionId, notify, permissions, rawGatewayConfig]
+  )
+
+  const dynamicDevices = useMemo<DeviceInfo[]>(() => {
+    const cloudLabel =
+      cloudEnvMode === 'local_only'
+        ? '本地开发模式 · 暂未联调云端'
+        : cloudEnvMode === 'sandbox'
+          ? `测试沙盒 (${sandboxHub.namespace})`
+          : hubConfig.configured
+            ? '生产 Hub 已配置'
+            : '待配置生产 Hub'
+    return [
+      {
+        id: 'desktop',
+        label: '桌面',
+        channel: '桌面',
+        detail: localGatewayWarm || harnessConnected ? '桌面端在线 · 本地网关运行中' : '桌面端待机 · 点击连接网关'
+      },
+      { id: 'web', label: '网页', channel: '网页', detail: `博客后台预留槽位 · ${cloudLabel}` },
+      { id: 'feishu', label: '飞书', channel: '飞书', detail: `飞书异步通道 · ${cloudLabel}` },
+      { id: 'android', label: 'Android', channel: 'Android', detail: `Android 端 · ${cloudLabel}` }
+    ]
+  }, [cloudEnvMode, harnessConnected, hubConfig.configured, localGatewayWarm, sandboxHub.namespace])
+
   return {
     models,
-    devices: INITIAL_DEVICES,
+    modelsLoading,
+    modelsError,
+    devices: dynamicDevices,
+    projects,
+    draftProjectId,
+    upsertProject,
+    deleteProject,
+    startSessionInProject,
+    cloudEnvMode,
+    setCloudEnvMode,
+    sandboxHub,
+    saveSandboxHub,
+    localBridgeEnabled,
+    setLocalBridgeEnabled,
+    reconnectLocalGateway,
     gatewayConfig,
     saveLocalGatewayConfig,
     globalModel,
@@ -1319,6 +1646,8 @@ export function useAssistantStore() {
     draftEndpoint,
     setDraftEndpoint,
     activeEndpoint,
+    sidebarOpen,
+    setSidebarOpen,
     inspectorOpen,
     setInspectorOpen,
     rightMode,
@@ -1352,7 +1681,7 @@ export function useAssistantStore() {
     skills,
     toggleSkill: (k: string) => setSkills(prev => ({ ...prev, [k]: !prev[k] })),
     permissions,
-    togglePermission: (k: string) => setPermissions(prev => ({ ...prev, [k]: !prev[k] })),
+    togglePermission,
     outlineDoc,
     setOutlineDoc,
     hubConfig,

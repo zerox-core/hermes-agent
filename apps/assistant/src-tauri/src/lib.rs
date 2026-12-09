@@ -4,7 +4,7 @@ mod local_workspace;
 mod ws_bridge;
 
 use hermes_harness::{HarnessState, HarnessStatus, PublicGatewayConfig, SharedHarnessState};
-use local_workspace::{ArchiveDocEntry, LocalMemoryEntry};
+use local_workspace::{ArchiveDocEntry, LocalMemoryEntry, ProjectEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::fs;
@@ -377,6 +377,21 @@ fn save_pasted_attachment(
 }
 
 #[tauri::command]
+fn list_projects(app: tauri::AppHandle) -> Result<Vec<ProjectEntry>, String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    local_workspace::list_projects(&home)
+}
+
+#[tauri::command]
+fn save_projects(
+    app: tauri::AppHandle,
+    projects: Vec<ProjectEntry>,
+) -> Result<Vec<ProjectEntry>, String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    local_workspace::save_projects(&home, projects)
+}
+
+#[tauri::command]
 fn set_minimize_to_tray(
     tray_state: tauri::State<'_, TrayBehaviorState>,
     enabled: bool,
@@ -466,6 +481,8 @@ pub fn run() {
             read_archive_doc,
             save_archive_doc,
             save_pasted_attachment,
+            list_projects,
+            save_projects,
             set_minimize_to_tray
         ])
         .run(tauri::generate_context!())

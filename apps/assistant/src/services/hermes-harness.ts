@@ -1,3 +1,4 @@
+import type { ProjectItem } from '../types/assistant'
 import { invokeNative, isTauriRuntime, listenNative } from './tauri-bridge'
 
 export interface HarnessStatus {
@@ -343,6 +344,7 @@ export class HermesHarnessClient {
   }
 
   async createSession(opts?: {
+    cwd?: string
     model?: string
     provider?: string
     reasoningEffort?: ReasoningEffort
@@ -352,6 +354,7 @@ export class HermesHarnessClient {
       source: 'gui',
       request_id: reqId
     }
+    if (opts?.cwd && opts.cwd.trim()) params.cwd = opts.cwd.trim()
     if (opts?.model) params.model = opts.model
     if (opts?.provider) params.provider = opts.provider
     if (opts?.reasoningEffort && opts.reasoningEffort !== 'default') {
@@ -361,6 +364,15 @@ export class HermesHarnessClient {
     const sessionId = res.session_id ?? res.stored_session_id
     if (!sessionId) throw new Error('Gateway session.create did not return a session_id')
     return { sessionId, storedSessionId: res.stored_session_id ?? sessionId }
+  }
+
+  async setSessionYolo(sessionId: string, enabled: boolean): Promise<void> {
+    await this.request('config.set', {
+      session_id: sessionId,
+      key: 'yolo',
+      value: enabled ? 'on' : 'off',
+      scope: 'session'
+    })
   }
 
   async setSessionModel(sessionId: string, provider: string, model: string): Promise<void> {
@@ -510,6 +522,14 @@ export class HermesHarnessClient {
 
   async setMinimizeToTray(enabled: boolean): Promise<boolean> {
     return invokeNative<boolean>('set_minimize_to_tray', { enabled })
+  }
+
+  async listProjects(): Promise<ProjectItem[]> {
+    return invokeNative<ProjectItem[]>('list_projects')
+  }
+
+  async saveProjects(projects: ProjectItem[]): Promise<ProjectItem[]> {
+    return invokeNative<ProjectItem[]>('save_projects', { projects })
   }
 
   async resumeSession(sessionId: string): Promise<string> {

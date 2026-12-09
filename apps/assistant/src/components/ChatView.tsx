@@ -1,7 +1,7 @@
 import { useState, type ClipboardEvent, type DragEvent } from 'react'
 
 import type { ReasoningEffort } from '../services/hermes-harness'
-import type { AssistantSession, EndpointKind, LeaseSnapshot, ThemeMode, ToolTraceItem } from '../types/assistant'
+import type { AssistantSession, CloudEnvMode, EndpointKind, LeaseSnapshot, ProjectItem, ThemeMode, ToolTraceItem } from '../types/assistant'
 import { MarkdownBody } from './MarkdownBody'
 
 export interface PendingAttachment {
@@ -31,6 +31,9 @@ interface ChatViewProps {
   theme: ThemeMode
   endpoint: EndpointKind
   draftEndpoint: EndpointKind
+  cloudEnvMode: CloudEnvMode
+  draftProject: ProjectItem | null
+  onClearDraftProject: () => void
   lease: LeaseSnapshot
   isStreaming: boolean
   effectiveModel: { provider: string; model: string }
@@ -326,10 +329,28 @@ export function ChatView(props: ChatViewProps) {
         <div className="composer-inner">
           {!props.session && (
             <div className="draft-route-bar">
-              <span>{props.draftEndpoint === 'cloud' ? '新会话默认发往：云端 · 个人助理（四端同步）' : '新会话默认发往：本地桌面网关（主工作台）'}</span>
-              <button className="draft-route-toggle" onClick={props.onToggleDraftEndpoint} type="button">
-                {props.draftEndpoint === 'cloud' ? '切为本地网关' : '切回云端同步'}
-              </button>
+              {props.draftProject ? (
+                <>
+                  <span>📁 新会话已绑定项目：{props.draftProject.name}（{props.draftProject.path}）</span>
+                  <button className="draft-route-toggle" onClick={props.onClearDraftProject} type="button">
+                    取消绑定
+                  </button>
+                </>
+              ) : props.cloudEnvMode === 'local_only' ? (
+                <>
+                  <span>新会话直连本地 Hermes 网关（本地开发模式 · 不触碰生产云端）</span>
+                  <button className="draft-route-toggle" onClick={() => props.onOpenControlCenter('gateway')} type="button">
+                    环境设置
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span>{props.draftEndpoint === 'cloud' ? '新会话发往云端（本机桥接可按需调用桌面文件）' : '新会话直连本地桌面网关（主工作台）'}</span>
+                  <button className="draft-route-toggle" onClick={props.onToggleDraftEndpoint} type="button">
+                    {props.draftEndpoint === 'cloud' ? '切为本地网关' : '切为云端会话'}
+                  </button>
+                </>
+              )}
             </div>
           )}
           {attachments.length > 0 && (
@@ -359,7 +380,7 @@ export function ChatView(props: ChatViewProps) {
                 title="点击为当前窗口配置专属模型或按需导入模型 ID"
               >
                 <span className="composer-model-star">✦</span>
-                <span className="composer-model-name">{props.effectiveModel.model}</span>
+                <span className="composer-model-name">{props.effectiveModel.model || '同步模型中…'}</span>
                 {props.effectiveModel.provider && (
                   <span className="composer-model-provider">{props.effectiveModel.provider}</span>
                 )}
