@@ -14,6 +14,7 @@ export interface ProjectItem {
   path: string
   cloudMemoryEnabled: boolean
   createdAt: number
+  archived?: boolean
 }
 
 export interface ToolTraceItem {
@@ -39,11 +40,28 @@ export interface ApprovalBlock {
   status: 'pending' | 'approved' | 'deferred'
 }
 
+export interface MessageStatusBubble {
+  phase: 'thinking' | 'tool' | 'streaming' | 'compacting' | 'error' | 'stopped'
+  label: string
+  detail?: string
+}
+
+export interface QueuedMessageItem {
+  id: string
+  text: string
+  createdAt: number
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'
+  isSystemNotice?: boolean
   text?: string
   intro?: string
+  thinking?: string
+  streaming?: boolean
+  statusBubble?: MessageStatusBubble
+  error?: string
   tools?: ToolTraceItem[]
   bullets?: Array<{ lead: string; text: string }>
   note?: string
@@ -54,6 +72,7 @@ export interface ChatMessage {
 export interface AssistantSession {
   id: string
   pinned?: boolean
+  archived?: boolean
   group: string
   cwd?: string | null
   title: string

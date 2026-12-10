@@ -6,10 +6,13 @@ import {
   type CustomEndpointRecord,
   extractMessageText,
   extractProvidersFromConfig,
+  type GatewayStatusInfo,
   type HarnessWsEvent,
   HermesHarnessClient,
   type LocalMemoryEntry,
   mapNativeSourceToChannel,
+  type McpServerInfo,
+  type MessagingPlatformInfo,
   type NativeCronJob,
   type NativeSkillItem,
   type ReasoningEffort
@@ -29,6 +32,7 @@ import type {
   ModelOption,
   PersonaConfig,
   ProjectItem,
+  QueuedMessageItem,
   RightPanelMode,
   ThemeMode,
   TodayTask,
@@ -291,10 +295,26 @@ export function useAssistantStore() {
   })
   const [localGatewayWarm, setLocalGatewayWarm] = useState(false)
   const [harnessConnected, setHarnessConnected] = useState(false)
+  const [gatewayStatus, setGatewayStatus] = useState<GatewayStatusInfo>({})
+  const [messagingPlatforms, setMessagingPlatforms] = useState<MessagingPlatformInfo[]>([])
+  const [mcpServers, setMcpServers] = useState<McpServerInfo[]>([])
   const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null)
+  const [queuedMessages, setQueuedMessages] = useState<Record<string, QueuedMessageItem[]>>({})
   const [toast, setToast] = useState<string | null>(null)
 
   const runtimeMapRef = useRef<Map<string, string>>(new Map())
+  const executionGenRef = useRef<Map<string, number>>(new Map())
+  const streamingSessionIdRef = useRef<string | null>(null)
+  const queuedMessagesRef = useRef<Record<string, QueuedMessageItem[]>>({})
+  const sendDirectRef = useRef<((sessionId: string, text: string) => Promise<void>) | null>(null)
+
+  useEffect(() => {
+    streamingSessionIdRef.current = streamingSessionId
+  }, [streamingSessionId])
+
+  useEffect(() => {
+    queuedMessagesRef.current = queuedMessages
+  }, [queuedMessages])
 
   const notify = useCallback((message: string) => {
     setToast(message)
@@ -319,6 +339,7 @@ export function useAssistantStore() {
       status: 'idle',
       channel: mapNativeSourceToChannel(row.source),
       endpoint: 'local',
+      archived: Boolean(row.archived),
       lastActive: row.last_active ?? null,
       messages: []
     }))
@@ -343,59 +364,172 @@ export function useAssistantStore() {
         }
       }
 
-      if (event.type === 'message.start') {
+      const updateStreamingAssistant = (
+        updater: (msg: ChatMessage) => ChatMessage,
+        sessionPatch?: Partial<AssistantSession>
+      ) => {
+        setSessions(prev =>
+          prev.map(s => {
+            if (s.id !== uiId) return s
+            const msgs = [...s.messages]
+            const last = msgs[msgs.length - 1]
+            if (last && last.role === 'assistant') {
+              msgs[msgs.length - 1] = updater(last)
+            } else {
+              msgs.push(
+                updater({
+                  id: `stream_${Date.now()}`,
+                  role: 'assistant',
+                  intro: '',
+                  thinking: '',
+                  streaming: true,
+                  tools: []
+                })
+              )
+            }
+            return { ...s, ...(sessionPatch ?? {}), messages: msgs }
+          })
+        )
+      }
+
+      if (event.type === 'turn.started' || event.type === 'message.start') {
+        if (typeof payload.execution_generation === 'number') {
+          executionGenRef.current.set(uiId, payload.execution_generation)
+        }
         setStreamingSessionId(uiId)
         setSessions(prev =>
-          prev.map(s =>
-            s.id === uiId
-              ? {
-                  ...s,
-                  status: 'running',
-                  subtitle: '生成中…',
-                  messages: [...s.messages, { id: `stream_${Date.now()}`, role: 'assistant', intro: '', tools: [] }]
+          prev.map(s => {
+            if (s.id !== uiId) return s
+            const last = s.messages[s.messages.length - 1]
+            if (last && last.role === 'assistant' && last.streaming) {
+              const msgs = [...s.messages]
+              msgs[msgs.length - 1] = {
+                ...last,
+                statusBubble: last.statusBubble ?? { phase: 'thinking', label: '思考中…' }
+              }
+              return { ...s, status: 'running', subtitle: '思考中…', messages: msgs }
+            }
+            return {
+              ...s,
+              status: 'running',
+              subtitle: '思考中…',
+              messages: [
+                ...s.messages,
+                {
+                  id: `stream_${Date.now()}`,
+                  role: 'assistant',
+                  intro: '',
+                  thinking: '',
+                  streaming: true,
+                  statusBubble: { phase: 'thinking', label: '思考中…' },
+                  tools: []
                 }
-              : s
-          )
+              ]
+            }
+          })
         )
+        return
+      }
+
+      if (event.type === 'thinking.delta') {
+        const hint = typeof payload.text === 'string' ? payload.text.trim() : ''
+        setStreamingSessionId(uiId)
+        updateStreamingAssistant(
+          last => ({
+            ...last,
+            streaming: true,
+            statusBubble: { phase: 'thinking', label: '思考中…', detail: hint || undefined }
+          }),
+          { status: 'running', subtitle: '思考中…' }
+        )
+        return
+      }
+
+      if (event.type === 'reasoning.delta' || event.type === 'reasoning.available') {
+        const chunk = typeof payload.text === 'string' ? payload.text : ''
+        if (!chunk) return
+        setStreamingSessionId(uiId)
+        updateStreamingAssistant(
+          last => ({
+            ...last,
+            streaming: true,
+            thinking: event.type === 'reasoning.available' ? chunk : (last.thinking ?? '') + chunk,
+            statusBubble: { phase: 'thinking', label: '深度思考中…' }
+          }),
+          { status: 'running', subtitle: '深度思考…' }
+        )
+        return
+      }
+
+      if (event.type === 'status.update') {
+        const text = String(payload.message ?? payload.text ?? payload.label ?? '').trim()
+        const kind = String(payload.kind ?? '').toLowerCase()
+        if (!text) return
+        updateStreamingAssistant(last => ({
+          ...last,
+          statusBubble: {
+            phase: kind.includes('compact') ? 'compacting' : 'thinking',
+            label: text
+          }
+        }))
         return
       }
 
       if (event.type === 'message.delta') {
         const delta = typeof payload.text === 'string' ? payload.text : ''
         if (!delta) return
-        setSessions(prev =>
-          prev.map(s => {
-            if (s.id !== uiId) return s
-            const msgs = [...s.messages]
-            const last = msgs[msgs.length - 1]
-            if (last && last.role === 'assistant') {
-              msgs[msgs.length - 1] = { ...last, intro: (last.intro ?? '') + delta }
-            } else {
-              msgs.push({ id: `stream_${Date.now()}`, role: 'assistant', intro: delta, tools: [] })
-            }
-            return { ...s, messages: msgs }
-          })
+        setStreamingSessionId(uiId)
+        updateStreamingAssistant(
+          last => ({
+            ...last,
+            streaming: true,
+            intro: (last.intro ?? '') + delta,
+            statusBubble: { phase: 'streaming', label: '正在输出…' }
+          }),
+          { status: 'running', subtitle: '生成中…' }
         )
         return
       }
 
-      if (event.type === 'tool.start' || event.type === 'tool.complete') {
+      if (event.type === 'tool.generating') {
+        const name = typeof payload.name === 'string' && payload.name ? payload.name : '工具'
+        updateStreamingAssistant(
+          last => ({
+            ...last,
+            streaming: true,
+            statusBubble: { phase: 'tool', label: `准备调用 ${name}…` }
+          }),
+          { status: 'running', subtitle: `调用 ${name}` }
+        )
+        return
+      }
+
+      if (event.type === 'tool.start' || event.type === 'tool.progress' || event.type === 'tool.complete') {
         const name = typeof payload.name === 'string' ? payload.name : 'tool'
-        const detail = event.type === 'tool.start' ? '执行中…' : '已完成'
-        setSessions(prev =>
-          prev.map(s => {
-            if (s.id !== uiId) return s
-            const msgs = [...s.messages]
-            const last = msgs[msgs.length - 1]
-            if (last && last.role === 'assistant') {
-              const tools = [...(last.tools ?? [])]
-              const idx = tools.findIndex(t => t.name === name && t.detail === '执行中…')
-              if (idx >= 0) tools[idx] = { name, detail }
-              else tools.push({ name, detail })
-              msgs[msgs.length - 1] = { ...last, tools }
+        const dur = typeof payload.duration_s === 'number' ? ` (${payload.duration_s.toFixed(1)}s)` : ''
+        const detail =
+          event.type === 'tool.start'
+            ? '执行中…'
+            : event.type === 'tool.progress'
+              ? String(payload.preview ?? payload.text ?? '处理中…')
+              : `已完成${dur}`
+        updateStreamingAssistant(
+          last => {
+            const tools = [...(last.tools ?? [])]
+            const idx = tools.findIndex(t => t.name === name && (t.detail === '执行中…' || t.detail.includes('处理中')))
+            if (idx >= 0) tools[idx] = { name, detail }
+            else tools.push({ name, detail })
+            return {
+              ...last,
+              streaming: true,
+              tools,
+              statusBubble:
+                event.type === 'tool.complete'
+                  ? { phase: 'thinking', label: '整理结果中…' }
+                  : { phase: 'tool', label: `正在调用 ${name}…`, detail: event.type === 'tool.progress' ? detail : undefined }
             }
-            return { ...s, messages: msgs }
-          })
+          },
+          { status: 'running', subtitle: event.type === 'tool.complete' ? '整理中…' : `执行 ${name}` }
         )
         return
       }
@@ -415,9 +549,19 @@ export function useAssistantStore() {
               status: 'pending' as const
             }
             if (last && last.role === 'assistant') {
-              msgs[msgs.length - 1] = { ...last, approval }
+              msgs[msgs.length - 1] = {
+                ...last,
+                approval,
+                statusBubble: { phase: 'tool', label: '等待你的确认…' }
+              }
             } else {
-              msgs.push({ id: `apr_${Date.now()}`, role: 'assistant', intro: '需要你的确认：', approval })
+              msgs.push({
+                id: `apr_${Date.now()}`,
+                role: 'assistant',
+                intro: '需要你的确认：',
+                approval,
+                statusBubble: { phase: 'tool', label: '等待你的确认…' }
+              })
             }
             return { ...s, status: 'waiting', subtitle: '等待审批', messages: msgs }
           })
@@ -425,7 +569,28 @@ export function useAssistantStore() {
         return
       }
 
-      if (event.type === 'message.complete') {
+      if (event.type === 'turn.failed' || event.type === 'turn.cancelled') {
+        const errMsg =
+          event.type === 'turn.cancelled'
+            ? '已停止生成'
+            : String(payload.message ?? payload.error ?? '本轮执行失败')
+        setStreamingSessionId(prev => (prev === uiId ? null : prev))
+        updateStreamingAssistant(
+          last => ({
+            ...last,
+            streaming: false,
+            error: event.type === 'turn.failed' ? errMsg : undefined,
+            statusBubble: {
+              phase: event.type === 'turn.cancelled' ? 'stopped' : 'error',
+              label: errMsg
+            }
+          }),
+          { status: 'idle', subtitle: event.type === 'turn.cancelled' ? '已中断' : '执行异常' }
+        )
+        return
+      }
+
+      if (event.type === 'message.complete' || event.type === 'turn.settled') {
         const finalText = typeof payload.text === 'string' ? payload.text : ''
         setStreamingSessionId(prev => (prev === uiId ? null : prev))
         setSessions(prev =>
@@ -433,12 +598,30 @@ export function useAssistantStore() {
             if (s.id !== uiId) return s
             const msgs = [...s.messages]
             const last = msgs[msgs.length - 1]
-            if (last && last.role === 'assistant' && finalText) {
-              msgs[msgs.length - 1] = { ...last, intro: finalText }
+            if (last && last.role === 'assistant') {
+              msgs[msgs.length - 1] = {
+                ...last,
+                intro: finalText || last.intro,
+                streaming: false,
+                statusBubble: last.statusBubble?.phase === 'error' || last.statusBubble?.phase === 'stopped'
+                  ? last.statusBubble
+                  : undefined
+              }
             }
             return { ...s, status: 'idle', subtitle: '刚刚', messages: msgs }
           })
         )
+        // Drain next queued message for this session if any
+        const pendingQueue = queuedMessagesRef.current[uiId] ?? []
+        if (pendingQueue.length > 0 && sendDirectRef.current) {
+          const [nextItem, ...rest] = pendingQueue
+          const nextMap = { ...queuedMessagesRef.current, [uiId]: rest }
+          queuedMessagesRef.current = nextMap
+          setQueuedMessages(nextMap)
+          window.setTimeout(() => {
+            void sendDirectRef.current?.(uiId, nextItem.text)
+          }, 120)
+        }
       }
     })
 
@@ -647,16 +830,170 @@ export function useAssistantStore() {
     [activeSession, notify]
   )
 
+  const sendDirectToSession = useCallback(
+    async (uiSessionId: string, content: string) => {
+      if (!harness.isAvailable()) return
+      try {
+        let runtimeId = runtimeMapRef.current.get(uiSessionId)
+        if (!runtimeId) {
+          runtimeId = await harness.resumeSession(uiSessionId).catch(() => undefined)
+          if (runtimeId) runtimeMapRef.current.set(uiSessionId, runtimeId)
+        }
+        if (!runtimeId) {
+          const created = await harness.createSession({})
+          runtimeId = created.sessionId
+          runtimeMapRef.current.set(uiSessionId, runtimeId)
+        }
+        const pendingAssistant: ChatMessage = {
+          id: `stream_${Date.now() + 1}`,
+          role: 'assistant',
+          intro: '',
+          thinking: '',
+          streaming: true,
+          statusBubble: { phase: 'thinking', label: '思考中…' },
+          tools: []
+        }
+        setSessions(prev =>
+          prev.map(s =>
+            s.id === uiSessionId
+              ? { ...s, status: 'running', subtitle: '思考中…', messages: [...s.messages, { id: `u_${Date.now()}`, role: 'user', text: content }, pendingAssistant] }
+              : s
+          )
+        )
+        setStreamingSessionId(uiSessionId)
+        const receipt = await harness.submitPrompt(runtimeId, content)
+        if (typeof receipt?.execution_generation === 'number') {
+          executionGenRef.current.set(uiSessionId, receipt.execution_generation)
+        }
+      } catch (err) {
+        setStreamingSessionId(prev => (prev === uiSessionId ? null : prev))
+        notify(`发送队列消息失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [notify]
+  )
+
+  useEffect(() => {
+    sendDirectRef.current = sendDirectToSession
+  }, [sendDirectToSession])
+
   const sendMessage = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, mode: 'queue' | 'steer' = 'queue') => {
       const content = rawText.trim()
       if (!content) return
 
       // Native Hermes Harness live path (Tauri desktop)
       if (harness.isAvailable() && activeEndpoint === 'local') {
+        // When the active session is currently streaming, honor Queue vs Steer mode
+        if (activeSession && streamingSessionId === activeSession.id) {
+          if (mode === 'queue') {
+            const item: QueuedMessageItem = {
+              id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              text: content,
+              createdAt: Date.now()
+            }
+            setQueuedMessages(prev => ({
+              ...prev,
+              [activeSession.id]: [...(prev[activeSession.id] ?? []), item]
+            }))
+            notify('已加入等待队列，当前回复完成后自动发送')
+            return
+          } else {
+            // Native mid-turn steering (session.steer): injects user guidance at the next safe point
+            // in the active agent loop without discarding completed tool work or causing reply collisions.
+            const curRuntime = runtimeMapRef.current.get(activeSession.id)
+            if (curRuntime) {
+              let execGen = executionGenRef.current.get(activeSession.id)
+              if (typeof execGen !== 'number') {
+                const info = await harness.getSessionInfo(curRuntime).catch(() => null)
+                if (typeof info?.execution_generation === 'number') {
+                  execGen = info.execution_generation
+                  executionGenRef.current.set(activeSession.id, execGen)
+                }
+              }
+              if (typeof execGen === 'number') {
+                try {
+                  const steerRes = await harness.steerSession(curRuntime, content, execGen)
+                  if (steerRes?.status === 'queued') {
+                    setSessions(prev =>
+                      prev.map(s => {
+                        if (s.id !== activeSession.id) return s
+                        const msgs = [...s.messages]
+                        const last = msgs[msgs.length - 1]
+                        const hasProgress = Boolean(
+                          last &&
+                          last.role === 'assistant' &&
+                          ((last.intro && last.intro.trim()) ||
+                            (last.thinking && last.thinking.trim()) ||
+                            (last.tools && last.tools.length > 0))
+                        )
+                        if (last && last.role === 'assistant' && !hasProgress) {
+                          msgs.pop()
+                        } else if (last && last.role === 'assistant') {
+                          msgs[msgs.length - 1] = {
+                            ...last,
+                            streaming: false,
+                            statusBubble: { phase: 'thinking', label: '已收到中途纠偏，保留进度并调整方向' }
+                          }
+                        }
+                        msgs.push(
+                          { id: `u_${Date.now()}`, role: 'user', text: content },
+                          {
+                            id: `stream_${Date.now() + 1}`,
+                            role: 'assistant',
+                            intro: '',
+                            thinking: '',
+                            streaming: true,
+                            statusBubble: { phase: 'thinking', label: '已注入纠偏指令，正在调整方向…' },
+                            tools: []
+                          }
+                        )
+                        return { ...s, status: 'running', subtitle: '纠偏调整中…', messages: msgs }
+                      })
+                    )
+                    notify('已原生注入纠偏指令，将在当前安全点顺势调整方向')
+                    return
+                  }
+                } catch {
+                  // Fall through to clean next-turn handoff if steer is unavailable for this turn
+                }
+              }
+            }
+
+            // If the previous turn already settled while steer was in flight, dispatch immediately.
+            if (streamingSessionIdRef.current !== activeSession.id) {
+              await sendDirectToSession(activeSession.id, content)
+              return
+            }
+
+            // Otherwise place at the front of the queue so it runs cleanly right after turn.settled with zero collision.
+            const frontItem: QueuedMessageItem = {
+              id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+              text: content,
+              createdAt: Date.now()
+            }
+            setQueuedMessages(prev => ({
+              ...prev,
+              [activeSession.id]: [frontItem, ...(prev[activeSession.id] ?? [])]
+            }))
+            notify('上一轮即将结束，已置顶排队并将紧接执行')
+            return
+          }
+        }
+
         try {
           let uiSessionId = activeSession?.id ?? null
           let runtimeId = uiSessionId ? runtimeMapRef.current.get(uiSessionId) : undefined
+
+          const pendingAssistant: ChatMessage = {
+            id: `stream_${Date.now() + 1}`,
+            role: 'assistant',
+            intro: '',
+            thinking: '',
+            streaming: true,
+            statusBubble: { phase: 'thinking', label: '思考中…' },
+            tools: []
+          }
 
           if (!uiSessionId || uiSessionId === 'main' || !runtimeId) {
             const overrideForNew = uiSessionId ? sessionModelOverrides[uiSessionId] : draftModelOverride
@@ -692,18 +1029,21 @@ export function useAssistantStore() {
                 status: 'running',
                 channel: '桌面',
                 endpoint: 'local',
-                messages: [{ id: `u_${Date.now()}`, role: 'user', text: content }]
+                messages: [{ id: `u_${Date.now()}`, role: 'user', text: content }, pendingAssistant]
               }
               runtimeMapRef.current.set(uiSessionId, runtimeId)
               setSessions(prev => [prev[0], newSess, ...prev.slice(1)])
               setActiveSessionId(uiSessionId)
+              if (targetProject) {
+                setCollapsedGroups(prev => ({ ...prev, [`proj:${targetProject.id}`]: false }))
+              }
               setDraftProjectId(null)
             } else {
               runtimeMapRef.current.set(uiSessionId, runtimeId)
               setSessions(prev =>
                 prev.map(s =>
                   s.id === uiSessionId
-                    ? { ...s, status: 'running', subtitle: '思考中…', messages: [...s.messages, { id: `u_${Date.now()}`, role: 'user', text: content }] }
+                    ? { ...s, status: 'running', subtitle: '思考中…', messages: [...s.messages, { id: `u_${Date.now()}`, role: 'user', text: content }, pendingAssistant] }
                     : s
                 )
               )
@@ -712,14 +1052,17 @@ export function useAssistantStore() {
             setSessions(prev =>
               prev.map(s =>
                 s.id === uiSessionId
-                  ? { ...s, status: 'running', subtitle: '思考中…', messages: [...s.messages, { id: `u_${Date.now()}`, role: 'user', text: content }] }
+                  ? { ...s, status: 'running', subtitle: '思考中…', messages: [...s.messages, { id: `u_${Date.now()}`, role: 'user', text: content }, pendingAssistant] }
                   : s
               )
             )
           }
 
           setStreamingSessionId(uiSessionId)
-          await harness.submitPrompt(runtimeId, content)
+          const receipt = await harness.submitPrompt(runtimeId, content)
+          if (typeof receipt?.execution_generation === 'number') {
+            executionGenRef.current.set(uiSessionId, receipt.execution_generation)
+          }
           return
         } catch (err) {
           setStreamingSessionId(null)
@@ -765,18 +1108,199 @@ export function useAssistantStore() {
         )
       }
     },
-    [activeSession, activeEndpoint, cloudEnvMode, draftModelOverride, draftProjectId, draftReasoningOverride, lease, notify, projects, sessionModelOverrides, sessionReasoningOverrides]
+    [activeSession, activeEndpoint, cloudEnvMode, draftModelOverride, draftProjectId, draftReasoningOverride, lease, notify, projects, sessionModelOverrides, sessionReasoningOverrides, streamingSessionId]
+  )
+
+  const removeQueuedMessage = useCallback((sessionId: string, itemId: string) => {
+    setQueuedMessages(prev => ({
+      ...prev,
+      [sessionId]: (prev[sessionId] ?? []).filter(q => q.id !== itemId)
+    }))
+  }, [])
+
+  const steerQueuedMessage = useCallback(
+    async (sessionId: string, itemId: string) => {
+      const list = queuedMessagesRef.current[sessionId] ?? []
+      const target = list.find(q => q.id === itemId)
+      if (!target) return
+      setQueuedMessages(prev => ({
+        ...prev,
+        [sessionId]: (prev[sessionId] ?? []).filter(q => q.id !== itemId)
+      }))
+      await sendMessage(target.text, 'steer')
+    },
+    [sendMessage]
   )
 
   const interruptTurn = useCallback(async () => {
     if (!streamingSessionId) return
-    const runtimeId = runtimeMapRef.current.get(streamingSessionId)
+    const targetId = streamingSessionId
+    const runtimeId = runtimeMapRef.current.get(targetId)
     if (runtimeId && harness.isAvailable()) {
       await harness.interrupt(runtimeId).catch(() => undefined)
     }
     setStreamingSessionId(null)
+    setSessions(prev =>
+      prev.map(s => {
+        if (s.id !== targetId) return s
+        const msgs = [...s.messages]
+        const last = msgs[msgs.length - 1]
+        if (last && last.role === 'assistant' && last.streaming) {
+          msgs[msgs.length - 1] = {
+            ...last,
+            streaming: false,
+            statusBubble: { phase: 'stopped', label: '已停止生成' }
+          }
+        }
+        return { ...s, status: 'idle', subtitle: '已中断', messages: msgs }
+      })
+    )
     notify('已中断当前生成')
   }, [streamingSessionId, notify])
+
+  const retryMessage = useCallback(
+    async (messageId: string) => {
+      if (!activeSession) return
+      const idx = activeSession.messages.findIndex(m => m.id === messageId)
+      if (idx < 0) return
+      let promptText = ''
+      if (activeSession.messages[idx].role === 'user') {
+        promptText = (activeSession.messages[idx].text ?? '').trim()
+      } else {
+        for (let i = idx - 1; i >= 0; i--) {
+          if (activeSession.messages[i].role === 'user' && activeSession.messages[i].text?.trim()) {
+            promptText = activeSession.messages[i].text!.trim()
+            break
+          }
+        }
+      }
+      if (!promptText) {
+        notify('未找到可重试的用户消息')
+        return
+      }
+      await sendMessage(promptText)
+    },
+    [activeSession, notify, sendMessage]
+  )
+
+  const editAndResend = useCallback(
+    async (_messageId: string, newText: string) => {
+      const clean = newText.trim()
+      if (!clean) return
+      await sendMessage(clean)
+    },
+    [sendMessage]
+  )
+
+  const branchSession = useCallback(
+    async (fromMessageId?: string) => {
+      if (!activeSession) {
+        notify('请先进入一个会话再创建分支')
+        return
+      }
+      const msgs = activeSession.messages
+      const cutIdx = fromMessageId ? msgs.findIndex(m => m.id === fromMessageId) : msgs.length - 1
+      const slicedMsgs = cutIdx >= 0 ? msgs.slice(0, cutIdx + 1) : msgs
+      const branchTitle = `${activeSession.title} · 分支`
+
+      const expandGroupForSession = (groupName: string, cwd?: string | null) => {
+        const norm = (p?: string | null) => (p ?? '').trim().replace(/[\\/]+$/, '').toLowerCase()
+        const sPath = norm(cwd)
+        const matchedProj = projects.find(p => {
+          const pPath = norm(p.path)
+          if (sPath && pPath && (sPath === pPath || sPath.startsWith(`${pPath}\\`) || sPath.startsWith(`${pPath}/`))) return true
+          return groupName.toLowerCase() === p.name.toLowerCase()
+        })
+        if (matchedProj) {
+          setCollapsedGroups(prev => ({ ...prev, [`proj:${matchedProj.id}`]: false }))
+        } else {
+          setCollapsedGroups(prev => ({ ...prev, [groupName]: false }))
+        }
+      }
+
+      // Prefer native gateway POST /api/sessions/{id}/fork when branching the full persisted session
+      const isFullFork = !fromMessageId || cutIdx === msgs.length - 1
+      if (harness.isAvailable() && activeSession.id !== 'main' && isFullFork) {
+        try {
+          const forked = await harness.forkSession(activeSession.id, branchTitle)
+          await refreshNativeSessions()
+          expandGroupForSession(activeSession.group, activeSession.cwd)
+          await selectSession(forked.id)
+          notify(`已创建分支会话「${forked.title || branchTitle}」`)
+          return
+        } catch (err) {
+          // Fall through to client-assisted branch creation if gateway fork fails
+          console.warn('Native fork failed, falling back:', err)
+        }
+      }
+
+      // Create a fresh session pre-seeded with the branch point context
+      if (harness.isAvailable()) {
+        try {
+          const override = sessionModelOverrides[activeSession.id]
+          const reasoning = sessionReasoningOverrides[activeSession.id]
+          const created = await harness.createSession({
+            cwd: activeSession.cwd ?? undefined,
+            model: override?.model,
+            provider: override?.provider,
+            reasoningEffort: reasoning ?? undefined
+          })
+          const newId = created.storedSessionId
+          runtimeMapRef.current.set(newId, created.sessionId)
+          const branchSess: AssistantSession = {
+            id: newId,
+            group: activeSession.group,
+            cwd: activeSession.cwd ?? null,
+            title: branchTitle,
+            subtitle: `分支自「${activeSession.title.slice(0, 10)}」`,
+            status: 'idle',
+            channel: '桌面',
+            endpoint: 'local',
+            messages: [
+              ...slicedMsgs.map((m, i) => ({ ...m, id: `br_${Date.now()}_${i}`, streaming: false, statusBubble: undefined })),
+              {
+                id: `br_note_${Date.now()}`,
+                role: 'assistant',
+                isSystemNotice: true,
+                intro: `已从第 ${slicedMsgs.length} 条消息创建新分支，接下来将在此独立会话中继续`
+              }
+            ]
+          }
+          setSessions(prev => [prev[0], branchSess, ...prev.slice(1)])
+          expandGroupForSession(activeSession.group, activeSession.cwd)
+          setActiveSessionId(newId)
+          notify(`已创建新分支「${branchTitle}」并加入左侧列表`)
+          return
+        } catch (err) {
+          notify(`创建分支失败：${err instanceof Error ? err.message : String(err)}`)
+          return
+        }
+      }
+
+      const localId = `branch_${Date.now()}`
+      const localBranch: AssistantSession = {
+        ...activeSession,
+        id: localId,
+        pinned: false,
+        title: branchTitle,
+        subtitle: '分支会话',
+        messages: [
+          ...slicedMsgs.map((m, i) => ({ ...m, id: `br_${Date.now()}_${i}`, streaming: false })),
+          {
+            id: `br_note_${Date.now()}`,
+            role: 'assistant',
+            isSystemNotice: true,
+            intro: `已从第 ${slicedMsgs.length} 条消息创建新分支`
+          }
+        ]
+      }
+      setSessions(prev => [prev[0], localBranch, ...prev.slice(1)])
+      expandGroupForSession(activeSession.group, activeSession.cwd)
+      setActiveSessionId(localId)
+      notify(`已创建分支「${branchTitle}」`)
+    },
+    [activeSession, notify, projects, refreshNativeSessions, selectSession, sessionModelOverrides, sessionReasoningOverrides]
+  )
 
   const approveTask = useCallback(
     (sessionId: string) => {
@@ -1040,19 +1564,67 @@ export function useAssistantStore() {
 
   const loadControlCenterData = useCallback(async () => {
     if (!harness.isAvailable()) return
-    const [eps, cfg, jobs] = await Promise.all([
+    const [eps, cfg, jobs, status, platforms, mcps] = await Promise.all([
       harness.listCustomEndpoints().catch(() => [] as CustomEndpointRecord[]),
       harness.getGatewayConfig().catch(() => ({}) as Record<string, unknown>),
-      harness.listCronJobs().catch(() => [])
+      harness.listCronJobs().catch(() => []),
+      harness.getGatewayStatus().catch(() => ({}) as GatewayStatusInfo),
+      harness.listMessagingPlatforms().catch(() => [] as MessagingPlatformInfo[]),
+      harness.listMcpServers().catch(() => [] as McpServerInfo[])
     ])
     const resolvedEps = eps.length > 0 ? eps : extractProvidersFromConfig(cfg)
     setCustomEndpoints(resolvedEps)
     setRawGatewayConfig(cfg)
     setCronJobs(jobs)
+    setGatewayStatus(status)
+    setMessagingPlatforms(platforms)
+    setMcpServers(mcps)
     const agentCfg = (cfg.agent as Record<string, unknown> | undefined) ?? {}
     const r = typeof agentCfg.reasoning_effort === 'string' ? (agentCfg.reasoning_effort as ReasoningEffort) : null
     if (r) setGlobalReasoning(r)
   }, [])
+
+  const testMessagingPlatform = useCallback(
+    async (platformId: string) => {
+      if (!harness.isAvailable()) return
+      try {
+        const res = await harness.testMessagingPlatform(platformId)
+        notify(`${platformId}：${res.message}`)
+        await loadControlCenterData()
+      } catch (err) {
+        notify(`测试 ${platformId} 失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [loadControlCenterData, notify]
+  )
+
+  const toggleMcpServer = useCallback(
+    async (name: string, enabled: boolean) => {
+      if (!harness.isAvailable()) return
+      setMcpServers(prev => prev.map(s => (s.name === name ? { ...s, enabled } : s)))
+      try {
+        await harness.toggleMcpServer(name, enabled)
+        notify(`MCP 服务「${name}」已${enabled ? '启用' : '停用'}`)
+      } catch (err) {
+        setMcpServers(prev => prev.map(s => (s.name === name ? { ...s, enabled: !enabled } : s)))
+        notify(`切换 MCP 服务失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [notify]
+  )
+
+  const testMcpServer = useCallback(
+    async (name: string) => {
+      if (!harness.isAvailable()) return
+      try {
+        const res = await harness.testMcpServer(name)
+        notify(`MCP「${name}」：${res.message}`)
+      } catch (err) {
+        notify(`测试 MCP「${name}」失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [notify]
+  )
 
   const saveCustomEndpoint = useCallback(
     async (payload: CustomEndpointPayload) => {
@@ -1097,6 +1669,38 @@ export function useAssistantStore() {
       }
     },
     [loadControlCenterData, notify, refreshModels]
+  )
+
+  const scanProviderModels = useCallback(
+    async (payload: {
+      base_url: string
+      api_key?: string
+      api_mode?: string
+      model?: string
+      provider_id?: string
+    }): Promise<{ ok: boolean; models: string[]; message?: string }> => {
+      if (!harness.isAvailable()) {
+        return { ok: false, models: [], message: '预览模式无法扫描网关模型' }
+      }
+      const res = await harness.probeCustomEndpointModels(payload)
+      const merged = new Set<string>(res.models)
+      if (payload.provider_id) {
+        const target = payload.provider_id.trim().toLowerCase()
+        for (const m of models) {
+          if (m.provider.trim().toLowerCase() === target && m.model.trim()) {
+            merged.add(m.model.trim())
+          }
+        }
+      }
+      const list = Array.from(merged)
+      if (list.length > 0) {
+        notify(`已扫描到 ${list.length} 个可用模型`)
+        return { ok: true, models: list }
+      }
+      notify(res.message || '未扫描到可用模型')
+      return { ok: false, models: [], message: res.message }
+    },
+    [models, notify]
   )
 
   const pickProjectFolder = useCallback(
@@ -1533,19 +2137,188 @@ export function useAssistantStore() {
     [notify, persistProjects, projects]
   )
 
+  const archiveSession = useCallback(
+    async (id: string, archived: boolean) => {
+      if (id === 'main') return
+      setSessions(prev => prev.map(s => (s.id === id ? { ...s, archived } : s)))
+      if (archived && activeSessionId === id) setActiveSessionId(null)
+      if (harness.isAvailable()) {
+        try {
+          await harness.archiveSession(id, archived)
+          notify(archived ? '已归档该会话（可在底部「已归档」恢复）' : '已取消归档，恢复到会话列表')
+          return
+        } catch (err) {
+          notify(`${archived ? '归档' : '恢复'}会话失败：${err instanceof Error ? err.message : String(err)}`)
+          await refreshNativeSessions().catch(() => undefined)
+          return
+        }
+      }
+      notify(archived ? '已归档该会话' : '已恢复该会话')
+    },
+    [activeSessionId, notify, refreshNativeSessions]
+  )
+
+  const renameSession = useCallback(
+    async (id: string, title: string) => {
+      const clean = title.trim()
+      if (!clean || id === 'main') return
+      setSessions(prev => prev.map(s => (s.id === id ? { ...s, title: clean } : s)))
+      if (harness.isAvailable()) {
+        try {
+          await harness.renameSession(id, clean)
+          notify(`已重命名为「${clean}」`)
+          return
+        } catch (err) {
+          notify(`重命名失败：${err instanceof Error ? err.message : String(err)}`)
+          await refreshNativeSessions().catch(() => undefined)
+          return
+        }
+      }
+      notify(`已重命名为「${clean}」`)
+    },
+    [notify, refreshNativeSessions]
+  )
+
+  const exportSessionMarkdown = useCallback(
+    async (id: string) => {
+      const target = sessions.find(s => s.id === id)
+      if (!target) return
+      let msgs = target.messages
+      if (msgs.length === 0 && id !== 'main' && harness.isAvailable()) {
+        try {
+          const rows = await harness.getSessionMessages(id)
+          msgs = rows
+            .filter(r => r.role === 'user' || r.role === 'assistant')
+            .map((r, idx) => ({
+              id: String(r.id ?? `${id}_${idx}`),
+              role: r.role === 'user' ? 'user' : 'assistant',
+              text: r.role === 'user' ? extractMessageText(r.content) : undefined,
+              intro: r.role === 'assistant' ? extractMessageText(r.content) : undefined
+            }))
+        } catch (err) {
+          notify(`读取会话内容失败：${err instanceof Error ? err.message : String(err)}`)
+          return
+        }
+      }
+
+      const safeTitle = target.title.replace(/[\\/:*?"<>|]/g, '_').slice(0, 48) || `session_${id.slice(0, 8)}`
+      const exportedAt = new Date().toLocaleString('zh-CN')
+      const lines: string[] = [
+        `# ${target.title}`,
+        '',
+        `> 会话 ID：\`${target.id}\`  `,
+        `> 来源渠道：${target.channel}${target.cwd ? `  \n> 工作目录：\`${target.cwd}\`` : ''}  `,
+        `> 导出时间：${exportedAt}`,
+        ''
+      ]
+      for (const m of msgs) {
+        if (m.isSystemNotice) continue
+        const body = (m.role === 'user' ? (m.text ?? '') : (m.intro ?? m.text ?? '')).trim()
+        if (!body) continue
+        lines.push(m.role === 'user' ? '## 用户' : '## Hermes', '', body, '')
+      }
+      const md = lines.join('\n')
+      const filename = `${safeTitle}_${new Date().toISOString().slice(0, 10)}.md`
+
+      if (harness.isAvailable()) {
+        await saveArchiveDoc(filename, md)
+      }
+      try {
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = filename
+        document.body.appendChild(a)
+        a.click()
+        document.body.removeChild(a)
+        URL.revokeObjectURL(url)
+      } catch {
+        // ignore if webview blocks synthetic download
+      }
+      notify(`已导出会话至资料库：${filename}`)
+    },
+    [notify, saveArchiveDoc, sessions]
+  )
+
+  const branchSessionById = useCallback(
+    async (sessionId: string) => {
+      const target = sessions.find(s => s.id === sessionId)
+      if (!target || target.id === 'main') return
+      const branchTitle = `${target.title} · 分支`
+      const norm = (p?: string | null) => (p ?? '').trim().replace(/[\\/]+$/, '').toLowerCase()
+      const sPath = norm(target.cwd)
+      const matchedProj = projects.find(p => {
+        const pPath = norm(p.path)
+        if (sPath && pPath && (sPath === pPath || sPath.startsWith(`${pPath}\\`) || sPath.startsWith(`${pPath}/`))) return true
+        return target.group.toLowerCase() === p.name.toLowerCase()
+      })
+      const expandGroup = () => {
+        if (matchedProj) setCollapsedGroups(prev => ({ ...prev, [`proj:${matchedProj.id}`]: false }))
+        else setCollapsedGroups(prev => ({ ...prev, [target.group]: false }))
+      }
+
+      if (harness.isAvailable()) {
+        try {
+          const forked = await harness.forkSession(target.id, branchTitle)
+          await refreshNativeSessions()
+          expandGroup()
+          selectSession(forked.id)
+          notify(`已创建分支会话「${forked.title || branchTitle}」`)
+          return
+        } catch (err) {
+          notify(`创建分支失败：${err instanceof Error ? err.message : String(err)}`)
+          return
+        }
+      }
+      const localId = `branch_${Date.now()}`
+      const localBranch: AssistantSession = {
+        ...target,
+        id: localId,
+        pinned: false,
+        title: branchTitle,
+        subtitle: '分支会话'
+      }
+      setSessions(prev => [prev[0], localBranch, ...prev.slice(1)])
+      expandGroup()
+      setActiveSessionId(localId)
+      notify(`已创建分支「${branchTitle}」`)
+    },
+    [notify, projects, refreshNativeSessions, selectSession, sessions]
+  )
+
+  const archiveProject = useCallback(
+    async (projectId: string, archived: boolean) => {
+      const target = projects.find(p => p.id === projectId)
+      const next = projects.map(p => (p.id === projectId ? { ...p, archived } : p))
+      if (archived && draftProjectId === projectId) setDraftProjectId(null)
+      try {
+        await persistProjects(next)
+        notify(archived ? `已归档项目「${target?.name ?? projectId}」（可在底部恢复）` : `已恢复项目「${target?.name ?? projectId}」`)
+      } catch (err) {
+        notify(`${archived ? '归档' : '恢复'}项目失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [draftProjectId, notify, persistProjects, projects]
+  )
+
   const deleteProject = useCallback(
-    async (projectId: string) => {
+    async (projectId: string, sessionIdsToDelete?: string[]) => {
       const target = projects.find(p => p.id === projectId)
       const next = projects.filter(p => p.id !== projectId)
       if (draftProjectId === projectId) setDraftProjectId(null)
       try {
         await persistProjects(next)
-        notify(`已移除项目「${target?.name ?? projectId}」（本机磁盘目录不受影响）`)
+        if (sessionIdsToDelete && sessionIdsToDelete.length > 0) {
+          await deleteSessionsBulk(sessionIdsToDelete, target?.name ?? projectId)
+        } else {
+          notify(`已删除项目「${target?.name ?? projectId}」（本机磁盘目录不受影响）`)
+        }
       } catch (err) {
-        notify(`移除项目失败：${err instanceof Error ? err.message : String(err)}`)
+        notify(`删除项目失败：${err instanceof Error ? err.message : String(err)}`)
       }
     },
-    [draftProjectId, notify, persistProjects, projects]
+    [deleteSessionsBulk, draftProjectId, notify, persistProjects, projects]
   )
 
   const startSessionInProject = useCallback(
@@ -1630,35 +2403,81 @@ export function useAssistantStore() {
   )
 
   const dynamicDevices = useMemo<DeviceInfo[]>(() => {
-    const cloudLabel =
-      cloudEnvMode === 'local_only'
-        ? '本地开发模式 · 暂未联调云端'
-        : cloudEnvMode === 'sandbox'
-          ? `测试沙盒 (${sandboxHub.namespace})`
-          : hubConfig.configured
-            ? '生产 Hub 已配置'
-            : '待配置生产 Hub'
+    const feishuPlat = messagingPlatforms.find(p => p.id.toLowerCase().includes('feishu') || p.id.toLowerCase().includes('lark'))
+    const feishuCount = sessions.filter(s => !s.pinned && s.channel === '飞书').length
+    const webCount = sessions.filter(s => !s.pinned && s.channel === '网页').length
+    const androidCount = sessions.filter(s => !s.pinned && s.channel === 'Android').length
+    const desktopCount = sessions.filter(s => !s.pinned && (s.channel === '桌面' || s.channel === '本地')).length
+
+    const feishuDetail = feishuPlat
+      ? feishuPlat.state === 'connected'
+        ? `飞书已连接 · ${feishuCount} 条会话`
+        : feishuPlat.configured
+          ? `飞书已配置 (${feishuPlat.state}) · ${feishuCount} 条会话`
+          : `飞书未配置 · 可在生态与能力中接入`
+      : `飞书生态渠道 · ${feishuCount} 条会话`
+
     return [
       {
         id: 'desktop',
         label: '桌面',
         channel: '桌面',
-        detail: localGatewayWarm || harnessConnected ? '桌面端在线 · 本地网关运行中' : '桌面端待机 · 点击连接网关'
+        detail: localGatewayWarm || harnessConnected
+          ? `本机网关在线 · ${desktopCount} 条本地会话 · ${mcpServers.filter(m => m.enabled).length} 个 MCP`
+          : '桌面端待机 · 点击连接网关'
       },
-      { id: 'web', label: '网页', channel: '网页', detail: `博客后台预留槽位 · ${cloudLabel}` },
-      { id: 'feishu', label: '飞书', channel: '飞书', detail: `飞书异步通道 · ${cloudLabel}` },
-      { id: 'android', label: 'Android', channel: 'Android', detail: `Android 端 · ${cloudLabel}` }
+      { id: 'web', label: '网页', channel: '网页', detail: webCount > 0 ? `Web 端联动 · ${webCount} 条会话` : 'Web 端生态 · 开发隔离模式' },
+      { id: 'feishu', label: '飞书', channel: '飞书', detail: feishuDetail },
+      { id: 'android', label: 'Android', channel: 'Android', detail: androidCount > 0 ? `Android 端联动 · ${androidCount} 条会话` : 'Android 端生态 · 开发隔离模式' }
     ]
-  }, [cloudEnvMode, harnessConnected, hubConfig.configured, localGatewayWarm, sandboxHub.namespace])
+  }, [harnessConnected, localGatewayWarm, mcpServers, messagingPlatforms, sessions])
+
+  const visibleModels = useMemo<ModelOption[]>(() => {
+    const whitelistByProvider = new Map<string, Set<string>>()
+    for (const ep of customEndpoints) {
+      if (ep.discover_models === false && Array.isArray(ep.models) && ep.models.length > 0) {
+        const allow = new Set<string>(ep.models.map(m => m.trim()).filter(Boolean))
+        if (ep.model?.trim()) allow.add(ep.model.trim())
+        whitelistByProvider.set(ep.id.trim().toLowerCase(), allow)
+        if (ep.name?.trim()) whitelistByProvider.set(ep.name.trim().toLowerCase(), allow)
+      }
+    }
+    if (whitelistByProvider.size === 0) return models
+    const filtered = models.filter(m => {
+      const allow = whitelistByProvider.get(m.provider.trim().toLowerCase())
+      return !allow || allow.has(m.model.trim())
+    })
+    const seen = new Set(filtered.map(m => `${m.provider.toLowerCase()}::${m.model}`))
+    for (const ep of customEndpoints) {
+      if (ep.discover_models === false && Array.isArray(ep.models)) {
+        for (const modelId of ep.models) {
+          const clean = modelId.trim()
+          if (!clean) continue
+          const key = `${ep.id.toLowerCase()}::${clean}`
+          if (!seen.has(key)) {
+            seen.add(key)
+            filtered.push({
+              id: `${ep.id}:${clean}`,
+              provider: ep.id,
+              model: clean,
+              desc: `${ep.name} · 精选模型`
+            })
+          }
+        }
+      }
+    }
+    return filtered
+  }, [customEndpoints, models])
 
   return {
-    models,
+    models: visibleModels,
     modelsLoading,
     modelsError,
     devices: dynamicDevices,
     projects,
     draftProjectId,
     upsertProject,
+    archiveProject,
     deleteProject,
     startSessionInProject,
     cloudEnvMode,
@@ -1686,6 +2505,7 @@ export function useAssistantStore() {
     saveCustomEndpoint,
     activateCustomEndpoint,
     deleteCustomEndpoint,
+    scanProviderModels,
     pickProjectFolder,
     saveCapabilities,
     createCronJob,
@@ -1736,6 +2556,10 @@ export function useAssistantStore() {
     activeSessionId,
     activeSession,
     selectSession,
+    archiveSession,
+    renameSession,
+    exportSessionMarkdown,
+    branchSessionById,
     deleteSession,
     deleteSessionsBulk,
     switchEndpointIntent,
@@ -1762,9 +2586,21 @@ export function useAssistantStore() {
     setLease,
     takeoverCloudLease,
     localGatewayWarm: localGatewayWarm || harnessConnected,
+    gatewayStatus,
+    messagingPlatforms,
+    mcpServers,
+    testMessagingPlatform,
+    toggleMcpServer,
+    testMcpServer,
     streamingSessionId,
+    queuedMessages,
+    removeQueuedMessage,
+    steerQueuedMessage,
     interruptTurn,
     sendMessage,
+    retryMessage,
+    editAndResend,
+    branchSession,
     approveTask,
     deferTask,
     pauseTask,

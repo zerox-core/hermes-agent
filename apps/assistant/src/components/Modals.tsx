@@ -3,7 +3,10 @@ import { useEffect, useState } from 'react'
 import type {
   CustomEndpointPayload,
   CustomEndpointRecord,
+  GatewayStatusInfo,
   LocalMemoryEntry,
+  McpServerInfo,
+  MessagingPlatformInfo,
   NativeSkillItem
 } from '../services/hermes-harness'
 import type {
@@ -11,6 +14,7 @@ import type {
   PersonaConfig,
   ProjectItem
 } from '../types/assistant'
+import { IconBlocks, IconClock, IconFolder, IconPlug, IconRefresh, IconSearch, IconSliders, IconSparkle } from './Icons'
 
 export type ActiveModal = 'persona' | 'memory' | 'command' | 'settings' | 'skill' | 'project' | null
 export type ControlCenterTab = 'providers' | 'capabilities' | 'advanced'
@@ -41,8 +45,14 @@ interface ModalsProps {
     apiOrigin: string | null
     running: boolean
   }
+  gatewayStatus: GatewayStatusInfo
+  messagingPlatforms: MessagingPlatformInfo[]
+  mcpServers: McpServerInfo[]
   customEndpoints: CustomEndpointRecord[]
   rawGatewayConfig: Record<string, unknown>
+  onTestMessagingPlatform: (platformId: string) => Promise<void>
+  onToggleMcpServer: (name: string, enabled: boolean) => Promise<void>
+  onTestMcpServer: (name: string) => Promise<void>
   onClose: () => void
   onSavePersona: (next: PersonaConfig) => Promise<void>
   onSaveSoulMd: (content: string) => Promise<void>
@@ -56,6 +66,13 @@ interface ModalsProps {
   onSaveCustomEndpoint: (payload: CustomEndpointPayload) => Promise<void>
   onActivateCustomEndpoint: (endpointId: string) => Promise<void>
   onDeleteCustomEndpoint: (endpointId: string) => Promise<void>
+  onScanProviderModels: (payload: {
+    base_url: string
+    api_key?: string
+    api_mode?: string
+    model?: string
+    provider_id?: string
+  }) => Promise<{ ok: boolean; models: string[]; message?: string }>
   onSaveCapabilities: (patch: {
     webBackend: string
     webKeylessRescue: boolean
@@ -140,10 +157,14 @@ export function Modals(props: ModalsProps) {
   const [epName, setEpName] = useState('')
   const [epBaseUrl, setEpBaseUrl] = useState('')
   const [epModel, setEpModel] = useState('')
-  const [epModelsText, setEpModelsText] = useState('')
+  const [epCandidateModels, setEpCandidateModels] = useState<string[]>([])
+  const [epSelectedModels, setEpSelectedModels] = useState<string[]>([])
+  const [epModelFilter, setEpModelFilter] = useState('')
+  const [epNewModelInput, setEpNewModelInput] = useState('')
+  const [epScanning, setEpScanning] = useState(false)
+  const [epScanHint, setEpScanHint] = useState<string | null>(null)
   const [epApiKey, setEpApiKey] = useState('')
   const [epApiMode, setEpApiMode] = useState<'' | 'chat_completions' | 'codex_responses' | 'anthropic_messages'>('')
-  const [epManualOnly, setEpManualOnly] = useState(false)
   const [epMakeDefault, setEpMakeDefault] = useState(false)
   const [epSaving, setEpSaving] = useState(false)
   const [confirmDeleteEpId, setConfirmDeleteEpId] = useState<string | null>(null)
@@ -156,11 +177,9 @@ export function Modals(props: ModalsProps) {
   const [ttsVoice, setTtsVoice] = useState('')
   const [videoProvider, setVideoProvider] = useState('')
   const [extraChannels, setExtraChannels] = useState<ExtraChannelItem[]>([])
-  const [newChName, setNewChName] = useState('')
-  const [newChKind, setNewChKind] = useState('多模态 / 扩展渠道')
-  const [newChEndpoint, setNewChEndpoint] = useState('')
-  const [newChModel, setNewChModel] = useState('')
   const [capSaving, setCapSaving] = useState(false)
+  const [showBuiltinMedia, setShowBuiltinMedia] = useState(false)
+  const [testingId, setTestingId] = useState<string | null>(null)
 
   useEffect(() => {
     setTab(props.initialSettingsTab)
@@ -217,42 +236,112 @@ export function Modals(props: ModalsProps) {
     setEpName('')
     setEpBaseUrl('')
     setEpModel('')
-    setEpModelsText('')
+    setEpCandidateModels([])
+    setEpSelectedModels([])
+    setEpModelFilter('')
+    setEpNewModelInput('')
+    setEpScanHint(null)
     setEpApiKey('')
     setEpApiMode('')
-    setEpManualOnly(false)
     setEpMakeDefault(false)
   }
 
   const startEditEndpoint = (ep: CustomEndpointRecord) => {
+    const initialList = Array.from(
+      new Set([...(ep.models ?? []), ...(ep.model ? [ep.model] : [])].map(s => s.trim()).filter(Boolean))
+    )
     setEditingEpId(ep.id)
     setEpName(ep.name)
     setEpBaseUrl(ep.base_url)
     setEpModel(ep.model)
-    setEpModelsText((ep.models ?? []).join(', '))
+    setEpCandidateModels(initialList)
+    setEpSelectedModels(initialList)
+    setEpModelFilter('')
+    setEpNewModelInput('')
+    setEpScanHint(null)
     setEpApiKey('')
     setEpApiMode((ep.api_mode as typeof epApiMode) || '')
-    setEpManualOnly(ep.discover_models === false)
     setEpMakeDefault(Boolean(ep.is_default || ep.is_current))
   }
 
+  const handleScanModels = async () => {
+    if (!epBaseUrl.trim()) {
+      setEpScanHint('请先填写 Base URL 再扫描')
+      return
+    }
+    setEpScanning(true)
+    setEpScanHint(null)
+    try {
+      const res = await props.onScanProviderModels({
+        base_url: epBaseUrl.trim(),
+        api_key: epApiKey.trim() || undefined,
+        api_mode: epApiMode || undefined,
+        model: epModel.trim() || undefined,
+        provider_id: editingEpId || epName.trim() || undefined
+      })
+      if (res.models.length > 0) {
+        setEpCandidateModels(prev => Array.from(new Set([...prev, ...res.models])))
+        setEpSelectedModels(prev => {
+          if (prev.length === 0) return res.models
+          return prev
+        })
+        if (!epModel.trim() && res.models[0]) {
+          setEpModel(res.models[0])
+        }
+        setEpScanHint(`扫描完成：共发现 ${res.models.length} 个模型，勾选需要展示在快捷切换中的模型`)
+      } else {
+        setEpScanHint(res.message || '未扫描到可用模型')
+      }
+    } finally {
+      setEpScanning(false)
+    }
+  }
+
+  const toggleCheckedModel = (id: string) => {
+    setEpSelectedModels(prev => {
+      if (prev.includes(id)) {
+        const next = prev.filter(m => m !== id)
+        if (epModel === id && next.length > 0) setEpModel(next[0])
+        return next
+      }
+      if (!epModel.trim()) setEpModel(id)
+      return [...prev, id]
+    })
+  }
+
+  const removeModelFromList = (id: string) => {
+    setEpCandidateModels(prev => prev.filter(m => m !== id))
+    setEpSelectedModels(prev => {
+      const next = prev.filter(m => m !== id)
+      if (epModel === id) setEpModel(next[0] ?? '')
+      return next
+    })
+  }
+
+  const addSingleModelId = () => {
+    const id = epNewModelInput.trim()
+    if (!id) return
+    setEpCandidateModels(prev => (prev.includes(id) ? prev : [...prev, id]))
+    setEpSelectedModels(prev => (prev.includes(id) ? prev : [...prev, id]))
+    if (!epModel.trim()) setEpModel(id)
+    setEpNewModelInput('')
+  }
+
   const handleSaveEndpoint = async () => {
-    if (!epName.trim() || !epBaseUrl.trim() || !epModel.trim()) return
+    const finalModel = epModel.trim() || epSelectedModels[0] || ''
+    if (!epName.trim() || !epBaseUrl.trim() || !finalModel) return
     setEpSaving(true)
     try {
-      const modelsList = epModelsText
-        .split(/[\n,]/)
-        .map(s => s.trim())
-        .filter(Boolean)
+      const modelsList = Array.from(new Set([...epSelectedModels, finalModel].map(s => s.trim()).filter(Boolean)))
       await props.onSaveCustomEndpoint({
         id: editingEpId,
         name: epName.trim(),
         base_url: epBaseUrl.trim(),
-        model: epModel.trim(),
+        model: finalModel,
         api_key: epApiKey.trim() || undefined,
         api_mode: epApiMode,
-        discover_models: !epManualOnly,
-        models: modelsList.length > 0 ? modelsList : [epModel.trim()],
+        discover_models: false,
+        models: modelsList,
         make_default: epMakeDefault
       })
       resetEndpointForm()
@@ -277,23 +366,6 @@ export function Modals(props: ModalsProps) {
     }
   }
 
-  const handleAddExtraChannel = () => {
-    if (!newChName.trim()) return
-    setExtraChannels(prev => [
-      ...prev,
-      {
-        id: `ch_${Date.now()}`,
-        name: newChName.trim(),
-        kind: newChKind.trim() || '扩展渠道',
-        endpoint: newChEndpoint.trim(),
-        model: newChModel.trim()
-      }
-    ])
-    setNewChName('')
-    setNewChEndpoint('')
-    setNewChModel('')
-  }
-
   return (
     <div className="modal-backdrop" onClick={props.onClose}>
       <div
@@ -315,12 +387,13 @@ export function Modals(props: ModalsProps) {
               />
               <button
                 className="btn-primary"
-                style={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+                style={{ flexShrink: 0, whiteSpace: 'nowrap', display: 'inline-flex', alignItems: 'center', gap: 5 }}
                 disabled={pickingFolder}
                 onClick={() => void handlePickFolder()}
                 type="button"
               >
-                {pickingFolder ? '打开中…' : '📁 选择文件夹'}
+                <IconFolder size={13} />
+                <span>{pickingFolder ? '打开中…' : '选择文件夹'}</span>
               </button>
             </div>
             <input
@@ -583,15 +656,18 @@ export function Modals(props: ModalsProps) {
               <button className="icon-sq-btn" onClick={props.onClose} type="button">×</button>
             </div>
             {([
-              ['main', '✦ 回到「主助手 · 随时问」'],
-              ['new-local', '＋ 新建对话窗口'],
-              ['settings-providers', '⚙ 打开模型与提供商管理'],
-              ['settings-capabilities', '🧩 打开能力与多渠道配置'],
-              ['open-cron', '⏰ 打开右侧定时任务面板'],
-              ['toggle-theme', '◐ 切换深空 / 暖象牙主题']
-            ] as const).map(([cmd, label]) => (
+              ['main', '回到「主助手 · 随时问」', <IconSparkle key="m" size={14} />],
+              ['new-local', '新建对话窗口', <span key="n" style={{ width: 14, textAlign: 'center', fontWeight: 600 }}>＋</span>],
+              ['settings-providers', '打开模型与提供商管理', <IconSliders key="p" size={14} />],
+              ['settings-capabilities', '打开能力与多渠道配置', <IconBlocks key="c" size={14} />],
+              ['open-cron', '打开右侧定时任务面板', <IconClock key="t" size={14} />],
+              ['toggle-theme', '切换深空 / 暖象牙主题', <span key="th" style={{ width: 14, textAlign: 'center' }}>◐</span>]
+            ] as const).map(([cmd, label, icon]) => (
               <button key={cmd} className="pop-item" onClick={() => { props.onRunCommand(cmd); props.onClose() }} type="button">
-                <span>{label}</span>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  {icon}
+                  <span>{label}</span>
+                </span>
               </button>
             ))}
           </>
@@ -613,7 +689,7 @@ export function Modals(props: ModalsProps) {
               {([
                 ['providers', `模型与提供商 (${props.customEndpoints.length})`],
                 ['capabilities', '能力与多渠道'],
-                ['advanced', '本地目录']
+                ['advanced', '本机网关']
               ] as const).map(([id, label]) => (
                 <button
                   key={id}
@@ -738,20 +814,147 @@ export function Modals(props: ModalsProps) {
                     </div>
                     <input className="field-input" value={epBaseUrl} onChange={e => setEpBaseUrl(e.target.value)} placeholder="Base URL（例如 https://api.example.com/v1）" />
                     <div className="form-grid-2">
-                      <input className="field-input" value={epModel} onChange={e => setEpModel(e.target.value)} placeholder="默认模型名（例如 gpt-6-luna）" />
+                      <input className="field-input" value={epModel} onChange={e => setEpModel(e.target.value)} placeholder="默认模型名（点下方列表「设默认」自动填入）" />
                       <input className="field-input" type="password" value={epApiKey} onChange={e => setEpApiKey(e.target.value)} placeholder="API Key（留空则不覆盖已有 Key）" />
                     </div>
-                    <input className="field-input" value={epModelsText} onChange={e => setEpModelsText(e.target.value)} placeholder="白名单模型 ID（英文逗号分隔，留空自动拉取）" />
-                    <div className="perm-row">
-                      <span style={{ fontSize: 12.5 }}>仅使用上方白名单模型 ID（关闭全量自动发现）</span>
-                      <button className={`switch ${epManualOnly ? 'on' : ''}`} onClick={() => setEpManualOnly(v => !v)} type="button" />
+
+                    <div className="model-check-box">
+                      <div className="model-check-head">
+                        <span style={{ fontSize: 12, fontWeight: 600 }}>
+                          快捷切换可见模型（已选 {epSelectedModels.length} / {epCandidateModels.length}）
+                        </span>
+                        <div style={{ display: 'flex', gap: 5, alignItems: 'center' }}>
+                          <button
+                            className="btn-secondary"
+                            style={{ padding: '3px 8px', fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                            disabled={epScanning || !epBaseUrl.trim()}
+                            onClick={() => void handleScanModels()}
+                            type="button"
+                          >
+                            <IconSearch size={12} />
+                            <span>{epScanning ? '扫描中…' : '扫描可用模型'}</span>
+                          </button>
+                          {epCandidateModels.length > 0 && (
+                            <>
+                              <button
+                                className="btn-secondary"
+                                style={{ padding: '3px 7px', fontSize: 11 }}
+                                onClick={() => setEpSelectedModels([...epCandidateModels])}
+                                type="button"
+                              >
+                                全选
+                              </button>
+                              <button
+                                className="btn-secondary"
+                                style={{ padding: '3px 7px', fontSize: 11 }}
+                                onClick={() => setEpSelectedModels(epModel.trim() ? [epModel.trim()] : [])}
+                                type="button"
+                              >
+                                仅留默认
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+
+                      {epScanHint && (
+                        <div style={{ fontSize: 11, color: 'var(--text-secondary)' }}>{epScanHint}</div>
+                      )}
+
+                      {epCandidateModels.length > 5 && (
+                        <input
+                          className="field-input"
+                          style={{ padding: '5px 9px', fontSize: 11.5 }}
+                          value={epModelFilter}
+                          onChange={e => setEpModelFilter(e.target.value)}
+                          placeholder="筛选扫描到的模型 ID…"
+                        />
+                      )}
+
+                      {epCandidateModels.length === 0 ? (
+                        <div style={{ fontSize: 11.5, color: 'var(--text-tertiary)', padding: '6px 2px' }}>
+                          暂无候选模型：点击上方「扫描可用模型」自动拉取，或在下方补充单个模型 ID。
+                        </div>
+                      ) : (
+                        <div className="model-check-list">
+                          {epCandidateModels
+                            .filter(id => !epModelFilter.trim() || id.toLowerCase().includes(epModelFilter.trim().toLowerCase()))
+                            .map(id => {
+                              const checked = epSelectedModels.includes(id)
+                              const isMain = epModel.trim() === id
+                              return (
+                                <div key={id} className={`model-check-row ${checked ? 'checked' : ''}`}>
+                                  <label className="model-check-label">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={() => toggleCheckedModel(id)}
+                                    />
+                                    <span className="model-check-id" title={id}>{id}</span>
+                                  </label>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                                    {isMain ? (
+                                      <span className="model-tag-pill window">默认</span>
+                                    ) : (
+                                      <button
+                                        className="btn-secondary"
+                                        style={{ padding: '2px 6px', fontSize: 10.5 }}
+                                        onClick={() => {
+                                          setEpModel(id)
+                                          if (!checked) setEpSelectedModels(prev => [...prev, id])
+                                        }}
+                                        type="button"
+                                      >
+                                        设默认
+                                      </button>
+                                    )}
+                                    <button
+                                      className="project-act-btn danger"
+                                      title={`移除 ${id}（不出现在快速选择中）`}
+                                      onClick={() => removeModelFromList(id)}
+                                      type="button"
+                                    >
+                                      ×
+                                    </button>
+                                  </div>
+                                </div>
+                              )
+                            })}
+                        </div>
+                      )}
+
+                      <div className="folder-picker-row">
+                        <input
+                          className="field-input"
+                          style={{ flex: 1, padding: '5px 9px', fontSize: 11.5 }}
+                          value={epNewModelInput}
+                          onChange={e => setEpNewModelInput(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              addSingleModelId()
+                            }
+                          }}
+                          placeholder="补充单个未扫描到的模型 ID（回车加入并勾选）"
+                        />
+                        <button
+                          className="btn-secondary"
+                          style={{ padding: '5px 9px', fontSize: 11.5, flexShrink: 0 }}
+                          disabled={!epNewModelInput.trim()}
+                          onClick={addSingleModelId}
+                          type="button"
+                        >
+                          ＋ 加入
+                        </button>
+                      </div>
                     </div>
+
                     <div className="perm-row">
-                      <span style={{ fontSize: 12.5 }}>保存后同时设为全局默认路由</span>
+                      <span style={{ fontSize: 12.5 }}>设为默认提供商</span>
                       <button className={`switch ${epMakeDefault ? 'on' : ''}`} onClick={() => setEpMakeDefault(v => !v)} type="button" />
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                      <button className="btn-primary" disabled={epSaving || !epName.trim() || !epBaseUrl.trim() || !epModel.trim()} onClick={() => void handleSaveEndpoint()} type="button">
+                      <button className="btn-primary" disabled={epSaving || !epName.trim() || !epBaseUrl.trim() || (!epModel.trim() && epSelectedModels.length === 0)} onClick={() => void handleSaveEndpoint()} type="button">
                         {epSaving ? '写入中…' : editingEpId ? '保存修改' : '保存到网关'}
                       </button>
                     </div>
@@ -762,141 +965,253 @@ export function Modals(props: ModalsProps) {
               {tab === 'capabilities' && (
                 <>
                   <div className="panel-card" style={{ gap: 10 }}>
-                    <strong style={{ fontSize: 13 }}>内置多模态与搜索能力（支持自由填写任意平台）</strong>
-                    <div className="cap-section">
-                      <div className="cap-label">网络搜索后端（web.backend，可任选预设或自填）</div>
-                      <input
-                        className="field-input"
-                        list="web-backend-presets"
-                        value={webBackend}
-                        onChange={e => setWebBackend(e.target.value)}
-                        placeholder="留空自动免费兜底，或填写 ddgs / tavily / searxng / 自建名称…"
-                      />
-                      <datalist id="web-backend-presets">
-                        <option value="ddgs" />
-                        <option value="brave_free" />
-                        <option value="tavily" />
-                        <option value="firecrawl" />
-                        <option value="exa" />
-                        <option value="searxng" />
-                        <option value="openai_native" />
-                      </datalist>
-                      <div className="perm-row" style={{ marginTop: 4 }}>
-                        <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>失败时启用无 Key 兜底环（web.keyless_rescue）</span>
-                        <button className={`switch ${webKeylessRescue ? 'on' : ''}`} onClick={() => setWebKeylessRescue(v => !v)} type="button" />
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: 13 }}>生态联动与本机网关状态</strong>
+                      <button
+                        className="btn-secondary"
+                        style={{ padding: '3px 9px', fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                        onClick={() => void props.onLoadControlCenterData()}
+                        type="button"
+                      >
+                        <IconRefresh size={12} />
+                        <span>刷新状态</span>
+                      </button>
+                    </div>
+                    <div className="eco-stat-grid">
+                      <div className="eco-stat-card">
+                        <div className="eco-stat-label">本机网关</div>
+                        <div className="eco-stat-val">
+                          <span className={`dot ${props.gatewayConfig.running ? 'dot-green' : 'dot-amber'}`} />
+                          <span>{props.gatewayConfig.running ? `v${props.gatewayStatus.version || '运行中'}` : '未连接'}</span>
+                        </div>
                       </div>
-                    </div>
-
-                    <div className="cap-section">
-                      <div className="cap-label">图像生成（image_generation）</div>
-                      <input className="field-input" value={imageModel} onChange={e => setImageModel(e.target.value)} placeholder="任意平台或模型 ID（如 fal / openai / gemini-image / 自建中转）" />
-                    </div>
-
-                    <div className="cap-section">
-                      <div className="cap-label">音频输出（TTS，可自填任意平台与音色）</div>
-                      <div className="form-grid-2">
-                        <input
-                          className="field-input"
-                          list="tts-provider-presets"
-                          value={ttsProvider}
-                          onChange={e => setTtsProvider(e.target.value)}
-                          placeholder="edge / openai / elevenlabs / cosyvoice / 自填…"
-                        />
-                        <datalist id="tts-provider-presets">
-                          <option value="edge" />
-                          <option value="openai" />
-                          <option value="elevenlabs" />
-                          <option value="fish-audio" />
-                          <option value="cosyvoice" />
-                          <option value="none" />
-                        </datalist>
-                        <input className="field-input" value={ttsVoice} onChange={e => setTtsVoice(e.target.value)} placeholder="默认音色（如 zh-CN-XiaoxiaoNeural）" />
+                      <div className="eco-stat-card">
+                        <div className="eco-stat-label">消息渠道</div>
+                        <div className="eco-stat-val">
+                          {props.messagingPlatforms.filter(p => p.state === 'connected').length} / {props.messagingPlatforms.filter(p => p.configured).length} 已连
+                        </div>
                       </div>
-                    </div>
-
-                    <div className="cap-section">
-                      <div className="cap-label">视频生成（video_generation）</div>
-                      <input className="field-input" value={videoProvider} onChange={e => setVideoProvider(e.target.value)} placeholder="任意视频平台（如 veo / kling / sora / runway / 自建）" />
+                      <div className="eco-stat-card">
+                        <div className="eco-stat-label">本机 MCP</div>
+                        <div className="eco-stat-val">
+                          {props.mcpServers.filter(m => m.enabled).length} / {props.mcpServers.length} 启用
+                        </div>
+                      </div>
                     </div>
                   </div>
 
                   <div className="panel-card" style={{ gap: 8 }}>
-                    <strong style={{ fontSize: 13 }}>自定义平台 / 多渠道能力扩展 ({extraChannels.length})</strong>
-                    <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
-                      不局限于内置类别：可登记任意第三方平台、Webhook、多模态中转或外部通道
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: 13 }}>真实消息渠道（飞书 / 多平台，直连网关）</strong>
+                      <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>同步读取网关平台状态</span>
                     </div>
-                    {extraChannels.map(ch => (
-                      <div key={ch.id} className="kv-row" style={{ padding: '7px 10px', borderRadius: 10, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span style={{ fontWeight: 600, fontSize: 12.5 }}>{ch.name}</span>
-                            <span className="model-tag-pill">{ch.kind}</span>
-                          </div>
-                          <div style={{ fontSize: 11, color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {[ch.endpoint, ch.model].filter(Boolean).join(' · ') || '已登记'}
+                    {props.messagingPlatforms.length === 0 ? (
+                      <div style={{ fontSize: 12, color: 'var(--text-tertiary)', padding: '6px 0' }}>
+                        未读取到平台列表，请确认本机网关在线后点上方「刷新状态」。
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 200, overflowY: 'auto' }}>
+                        {[...props.messagingPlatforms]
+                          .sort((a, b) => {
+                            const score = (p: MessagingPlatformInfo) =>
+                              (p.id.toLowerCase().includes('feishu') || p.id.toLowerCase().includes('lark') ? 100 : 0) +
+                              (p.state === 'connected' ? 40 : 0) +
+                              (p.configured ? 20 : 0) +
+                              (p.enabled ? 10 : 0)
+                            return score(b) - score(a)
+                          })
+                          .slice(0, 12)
+                          .map(plat => {
+                            const connected = plat.state === 'connected'
+                            const busy = testingId === `plat:${plat.id}`
+                            return (
+                              <div key={plat.id} className="kv-row" style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                    <span className={`dot ${connected ? 'dot-green' : plat.configured ? 'dot-amber' : 'dot-muted'}`} />
+                                    <span style={{ fontWeight: 600, fontSize: 12.5 }}>{plat.label}</span>
+                                    <span className="model-tag-pill">
+                                      {connected ? '已连接' : plat.configured ? '已配置' : '未配置'}
+                                    </span>
+                                  </div>
+                                  {plat.detail && (
+                                    <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                      {plat.detail}
+                                    </div>
+                                  )}
+                                </div>
+                                <button
+                                  className="btn-secondary"
+                                  style={{ padding: '3px 9px', fontSize: 11 }}
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setTestingId(`plat:${plat.id}`)
+                                    void props.onTestMessagingPlatform(plat.id).finally(() => setTestingId(null))
+                                  }}
+                                  type="button"
+                                >
+                                  {busy ? '检测中…' : '测试连通'}
+                                </button>
+                              </div>
+                            )
+                          })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="panel-card" style={{ gap: 8 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <IconPlug size={14} />
+                        <span>本机 MCP 工具服务 ({props.mcpServers.length})</span>
+                      </strong>
+                      <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>扩展桌面本地能力</span>
+                    </div>
+                    {props.mcpServers.length === 0 ? (
+                      <div style={{ fontSize: 12, color: 'var(--text-tertiary)', padding: '6px 0' }}>
+                        当前 `config.yaml` 尚未配置 MCP 服务；接入后可在此直接启停与连通测试。
+                      </div>
+                    ) : (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        {props.mcpServers.map(srv => {
+                          const busy = testingId === `mcp:${srv.name}`
+                          return (
+                            <div key={srv.name} className="kv-row" style={{ padding: '8px 10px', borderRadius: 10, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                  <span style={{ fontWeight: 600, fontSize: 12.5 }}>{srv.name}</span>
+                                  {srv.transport && <span className="model-tag-pill">{srv.transport}</span>}
+                                </div>
+                                <div style={{ fontSize: 11, color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 2 }}>
+                                  {srv.url || srv.command || srv.source || '已注册 MCP 服务'}
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                                <button
+                                  className="btn-secondary"
+                                  style={{ padding: '3px 8px', fontSize: 11 }}
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setTestingId(`mcp:${srv.name}`)
+                                    void props.onTestMcpServer(srv.name).finally(() => setTestingId(null))
+                                  }}
+                                  type="button"
+                                >
+                                  {busy ? '测试中…' : '测试'}
+                                </button>
+                                <button
+                                  className={`switch ${srv.enabled ? 'on' : ''}`}
+                                  onClick={() => void props.onToggleMcpServer(srv.name, !srv.enabled)}
+                                  type="button"
+                                  aria-label={`切换 MCP ${srv.name}`}
+                                />
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="panel-card" style={{ gap: 8 }}>
+                    <button
+                      className="tool-trace-toggle"
+                      style={{ fontWeight: 600, color: 'var(--text-primary)' }}
+                      onClick={() => setShowBuiltinMedia(v => !v)}
+                      type="button"
+                    >
+                      <span>网关内置搜索与多模态参数（config.yaml）</span>
+                      <span className="tool-trace-caret">{showBuiltinMedia ? '▴' : '▾'}</span>
+                    </button>
+                    {showBuiltinMedia && (
+                      <>
+                        <div className="cap-section">
+                          <div className="cap-label">联网搜索后端（web.backend）</div>
+                          <input
+                            className="field-input"
+                            list="web-backend-presets"
+                            value={webBackend}
+                            onChange={e => setWebBackend(e.target.value)}
+                            placeholder="留空自动兜底，或填写 ddgs / tavily / searxng…"
+                          />
+                          <datalist id="web-backend-presets">
+                            <option value="ddgs" />
+                            <option value="brave_free" />
+                            <option value="tavily" />
+                            <option value="firecrawl" />
+                            <option value="exa" />
+                            <option value="searxng" />
+                          </datalist>
+                          <div className="perm-row" style={{ marginTop: 4 }}>
+                            <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>无 Key 自动兜底检索</span>
+                            <button className={`switch ${webKeylessRescue ? 'on' : ''}`} onClick={() => setWebKeylessRescue(v => !v)} type="button" />
                           </div>
                         </div>
-                        <button
-                          className="btn-secondary"
-                          style={{ padding: '3px 8px', fontSize: 11, color: '#ff6961' }}
-                          onClick={() => setExtraChannels(prev => prev.filter(x => x.id !== ch.id))}
-                          type="button"
-                        >
-                          删除
-                        </button>
-                      </div>
-                    ))}
-                    <div className="form-grid-2">
-                      <input className="field-input" value={newChName} onChange={e => setNewChName(e.target.value)} placeholder="平台/渠道名（如 飞书机器人 / 可灵生视频）" />
-                      <input className="field-input" value={newChKind} onChange={e => setNewChKind(e.target.value)} placeholder="类型（如 渠道 / 生图 / 搜索 / Webhook）" />
-                    </div>
-                    <div className="form-grid-2">
-                      <input className="field-input" value={newChEndpoint} onChange={e => setNewChEndpoint(e.target.value)} placeholder="接口地址或标识（可选）" />
-                      <input className="field-input" value={newChModel} onChange={e => setNewChModel(e.target.value)} placeholder="默认模型或备注（可选）" />
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 2 }}>
-                      <button className="btn-secondary" disabled={!newChName.trim()} onClick={handleAddExtraChannel} type="button">
-                        ＋ 添加到列表
-                      </button>
-                      <button
-                        className="btn-primary"
-                        disabled={capSaving}
-                        onClick={() => {
-                          setCapSaving(true)
-                          void props
-                            .onSaveCapabilities({
-                              webBackend,
-                              webKeylessRescue,
-                              imageModel,
-                              ttsProvider,
-                              ttsVoice,
-                              videoProvider,
-                              extraChannels
-                            })
-                            .finally(() => setCapSaving(false))
-                        }}
-                        type="button"
-                      >
-                        {capSaving ? '保存中…' : '保存全部能力配置'}
-                      </button>
-                    </div>
+                        <div className="form-grid-2">
+                          <div className="cap-section">
+                            <div className="cap-label">图像生成</div>
+                            <input className="field-input" value={imageModel} onChange={e => setImageModel(e.target.value)} placeholder="如 fal / openai / gemini-image" />
+                          </div>
+                          <div className="cap-section">
+                            <div className="cap-label">视频生成</div>
+                            <input className="field-input" value={videoProvider} onChange={e => setVideoProvider(e.target.value)} placeholder="如 veo / kling / sora" />
+                          </div>
+                        </div>
+                        <div className="cap-section">
+                          <div className="cap-label">语音合成（TTS）</div>
+                          <div className="form-grid-2">
+                            <input className="field-input" value={ttsProvider} onChange={e => setTtsProvider(e.target.value)} placeholder="edge / openai / cosyvoice" />
+                            <input className="field-input" value={ttsVoice} onChange={e => setTtsVoice(e.target.value)} placeholder="默认音色（如 zh-CN-XiaoxiaoNeural）" />
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                          <button
+                            className="btn-primary"
+                            disabled={capSaving}
+                            onClick={() => {
+                              setCapSaving(true)
+                              void props
+                                .onSaveCapabilities({
+                                  webBackend,
+                                  webKeylessRescue,
+                                  imageModel,
+                                  ttsProvider,
+                                  ttsVoice,
+                                  videoProvider,
+                                  extraChannels
+                                })
+                                .finally(() => setCapSaving(false))
+                            }}
+                            type="button"
+                          >
+                            {capSaving ? '保存中…' : '保存网关参数'}
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
                 </>
               )}
 
               {tab === 'advanced' && (
-                <div className="panel-card" style={{ gap: 8 }}>
+                <div className="panel-card" style={{ gap: 10 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <strong style={{ fontSize: 13 }}>本地运行目录（开发隔离默认已启用）</strong>
+                    <strong style={{ fontSize: 13 }}>本机 Hermes 网关路径</strong>
                     <span style={{ fontSize: 11.5, color: props.gatewayConfig.running ? 'var(--accent-green)' : 'var(--text-tertiary)' }}>
                       {props.gatewayConfig.running ? `在线 (${props.gatewayConfig.apiOrigin ?? 'ready'})` : '未连接'}
                     </span>
                   </div>
                   <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    当前为开发版本，所有数据默认仅保存在本地目录，不会触碰生产云端环境。
+                    当前为本地开发版，所有配置与会话均保存在本机，不触碰线上生产环境。
                   </div>
-                  <input className="field-input" value={gwHome} onChange={e => setGwHome(e.target.value)} placeholder="HERMES_HOME（例如 F:\hermes）" />
-                  <input className="field-input" value={gwLauncher} onChange={e => setGwLauncher(e.target.value)} placeholder="启动器路径（例如 F:\hermes\bin\hermes.exe）" />
+                  <div className="cap-section">
+                    <div className="cap-label">数据目录（HERMES_HOME）— 存放 config.yaml、记忆、技能与会话记录</div>
+                    <input className="field-input" value={gwHome} onChange={e => setGwHome(e.target.value)} placeholder="例如 F:\hermes" />
+                  </div>
+                  <div className="cap-section">
+                    <div className="cap-label">网关程序入口 — 客户端启动和重连本机网关时调用的可执行文件</div>
+                    <input className="field-input" value={gwLauncher} onChange={e => setGwLauncher(e.target.value)} placeholder="例如 F:\hermes\bin\hermes.exe" />
+                  </div>
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
                     <button
                       className="btn-secondary"

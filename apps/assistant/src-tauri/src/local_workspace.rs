@@ -34,6 +34,8 @@ pub struct ProjectEntry {
     pub cloud_memory_enabled: bool,
     #[serde(default)]
     pub created_at: u64,
+    #[serde(default)]
+    pub archived: bool,
 }
 
 fn default_true() -> bool {

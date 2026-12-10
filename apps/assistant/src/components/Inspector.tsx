@@ -3,6 +3,7 @@ import { useState } from 'react'
 import type { ArchiveDocEntry, NativeCronJob, NativeSkillItem } from '../services/hermes-harness'
 import type { AssistantTab, DeviceInfo, PersonaConfig, RightPanelMode, WorkbenchTab } from '../types/assistant'
 import { formatScheduleZh, localizeSkill } from '../utils/skill-l10n'
+import { IconClock, IconClose, IconFile, IconLock, IconShield, IconSparkle, IconUnlock, IconUser } from './Icons'
 import { MarkdownBody } from './MarkdownBody'
 
 interface InspectorProps {
@@ -100,22 +101,23 @@ export function Inspector(props: InspectorProps) {
 
   return (
     <aside className="inspector">
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <div className="mode-seg" role="tablist" style={{ flex: 1 }}>
+      <div className="inspector-header">
+        <div className="mode-seg" role="tablist">
           <button className={`mode-seg-btn ${props.rightMode === 'assistant' ? 'active' : ''}`} onClick={() => props.onChangeRightMode('assistant')} type="button">助手</button>
           <button className={`mode-seg-btn ${props.rightMode === 'workbench' ? 'active' : ''}`} onClick={() => props.onChangeRightMode('workbench')} type="button">工作台</button>
         </div>
         <button
-          className="inspector-collapse-btn"
+          className="inspector-close-btn"
           onClick={props.onCollapseInspector}
           title="收起右侧栏 (Ctrl+\)"
           type="button"
           aria-label="收起右侧栏"
         >
-          »
+          <IconClose size={15} />
         </button>
       </div>
 
+      <div className="inspector-body">
       {props.rightMode === 'assistant' ? (
         <>
           <div className="assistant-hero">
@@ -129,10 +131,10 @@ export function Inspector(props: InspectorProps) {
 
           <div className="tool-seg tool-seg-4" role="tablist">
             {([
-              ['identity', '档案', '👤'],
-              ['skills', '技能', '✦'],
-              ['cron', '定时', '⏰'],
-              ['permissions', '权限', '🛡']
+              ['identity', '档案', <IconUser key="u" size={15} />],
+              ['skills', '技能', <IconSparkle key="s" size={15} />],
+              ['cron', '定时', <IconClock key="c" size={15} />],
+              ['permissions', '权限', <IconShield key="p" size={15} />]
             ] as const).map(([id, label, icon]) => (
               <button key={id} className={`tool-seg-btn ${props.assistantTab === id ? 'active' : ''}`} onClick={() => props.onChangeAssistantTab(id)} type="button">
                 <span>{icon}</span>
@@ -243,12 +245,12 @@ export function Inspector(props: InspectorProps) {
                       </button>
                       <button
                         className="icon-sq-btn"
-                        style={{ width: 24, height: 24, fontSize: 11, borderRadius: 7 }}
+                        style={{ width: 24, height: 24, borderRadius: 7 }}
                         title={sk.locked ? '已锁定（防止 Agent 自动改写），点击解锁' : '未锁定，点击锁定保护'}
                         onClick={() => void props.onLockNativeSkill(sk.name, !sk.locked)}
                         type="button"
                       >
-                        {sk.locked ? '🔒' : '🔓'}
+                        {sk.locked ? <IconLock size={13} /> : <IconUnlock size={13} />}
                       </button>
                       <button
                         className={`switch ${sk.enabled !== false ? 'on' : ''}`}
@@ -420,7 +422,10 @@ export function Inspector(props: InspectorProps) {
                     }}
                     type="button"
                   >
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>📄 {doc.name}</span>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      <IconFile size={13} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{doc.name}</span>
+                    </span>
                     <span style={{ fontSize: 11, color: 'var(--accent-clay)', flexShrink: 0 }}>打开</span>
                   </button>
                 ))
@@ -469,6 +474,7 @@ export function Inspector(props: InspectorProps) {
           )}
         </>
       )}
+      </div>
     </aside>
   )
 }

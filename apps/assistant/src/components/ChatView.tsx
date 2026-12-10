@@ -1,7 +1,8 @@
-import { useMemo, useState, type ClipboardEvent, type DragEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react'
 
 import type { ReasoningEffort } from '../services/hermes-harness'
-import type { AssistantSession, ModelOption, ProjectItem, ThemeMode, ToolTraceItem } from '../types/assistant'
+import type { AssistantSession, MessageStatusBubble, ModelOption, ProjectItem, QueuedMessageItem, ThemeMode, ToolTraceItem } from '../types/assistant'
+import { IconBranch, IconCheck, IconCopy, IconEdit, IconFile, IconFolder, IconImage, IconPaperclip, IconQueue, IconRefresh, IconSliders, IconSparkle, IconZap } from './Icons'
 import { MarkdownBody } from './MarkdownBody'
 
 export interface PendingAttachment {
@@ -32,6 +33,9 @@ interface ChatViewProps {
   draftProject: ProjectItem | null
   onClearDraftProject: () => void
   isStreaming: boolean
+  queuedItems: QueuedMessageItem[]
+  onRemoveQueued: (id: string) => void
+  onSteerQueued: (id: string) => void
   models: ModelOption[]
   modelsLoading: boolean
   modelsError: string | null
@@ -48,11 +52,48 @@ interface ChatViewProps {
   onSelectReasoning: (effort: ReasoningEffort, scope: 'window' | 'global') => Promise<void>
   onSavePastedAttachment: (filename: string, base64Data: string) => Promise<string>
   onSaveArchiveDoc: (name: string, content: string) => Promise<void>
-  onSendMessage: (text: string) => Promise<void>
+  onSendMessage: (text: string, mode?: 'queue' | 'steer') => Promise<void>
   onInterrupt: () => Promise<void>
+  onRetryMessage: (messageId: string) => Promise<void>
+  onEditAndResend: (messageId: string, newText: string) => Promise<void>
+  onBranchSession: (fromMessageId?: string) => Promise<void>
   onOpenArtifact: () => void
   onApproveBrief: (sessionId: string) => void
   onDeferBrief: (sessionId: string) => void
+}
+
+function StatusBubblePill({ bubble, onRetry }: { bubble: MessageStatusBubble; onRetry?: () => void }) {
+  const isLive = bubble.phase === 'thinking' || bubble.phase === 'tool' || bubble.phase === 'streaming' || bubble.phase === 'compacting'
+  return (
+    <div className={`status-bubble phase-${bubble.phase}`}>
+      <span className={`status-bubble-dot ${isLive ? 'pulse' : ''}`} />
+      <span className="status-bubble-label">{bubble.label}</span>
+      {bubble.detail && <span className="status-bubble-detail">{bubble.detail}</span>}
+      {bubble.phase === 'error' && onRetry && (
+        <button className="status-bubble-retry" onClick={onRetry} type="button">
+          重试
+        </button>
+      )}
+    </div>
+  )
+}
+
+function ThinkingFold({ content, streaming }: { content: string; streaming?: boolean }) {
+  const [open, setOpen] = useState(Boolean(streaming))
+  useEffect(() => {
+    if (!streaming) setOpen(false)
+  }, [streaming])
+
+  return (
+    <div className="thinking-card">
+      <button className="tool-trace-toggle" onClick={() => setOpen(v => !v)} type="button">
+        <IconSparkle size={13} />
+        <span>{streaming ? '深度思考中…' : `已深度思考（${content.length} 字）`}</span>
+        <span className="tool-trace-caret">{open ? '▴' : '▾'}</span>
+      </button>
+      {open && <div className="thinking-body">{content}</div>}
+    </div>
+  )
 }
 
 function CollapsibleToolTrace({ tools }: { tools: ToolTraceItem[] }) {
@@ -151,6 +192,29 @@ export function ChatView(props: ChatViewProps) {
   const [modelProvider, setModelProvider] = useState<string>('all')
   const [reasoningOpen, setReasoningOpen] = useState(false)
   const [reasoningScope, setReasoningScope] = useState<'window' | 'global'>('window')
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
+  const [editingDraft, setEditingDraft] = useState('')
+  const [busySendMode, setBusySendMode] = useState<'queue' | 'steer'>('queue')
+  const scrollRef = useRef<HTMLDivElement | null>(null)
+
+  const lastMsg = props.session?.messages[props.session.messages.length - 1]
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const distToBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+    if (distToBottom < 180) {
+      el.scrollTop = el.scrollHeight
+    }
+  }, [props.session?.id, props.session?.messages.length, lastMsg?.intro, lastMsg?.thinking, lastMsg?.statusBubble?.label])
+
+  const copyText = (id: string, text: string) => {
+    if (!text) return
+    void navigator.clipboard?.writeText(text).then(() => {
+      setCopiedId(id)
+      window.setTimeout(() => setCopiedId(prev => (prev === id ? null : prev)), 1500)
+    })
+  }
 
   const modelProviders = useMemo(() => {
     const counts = new Map<string, number>()
@@ -228,14 +292,14 @@ export function ChatView(props: ChatViewProps) {
     }
   }
 
-  const handleSend = async (override?: string) => {
+  const handleSend = async (override?: string, explicitMode?: 'queue' | 'steer') => {
     const baseText = (override ?? input).trim()
     if (!baseText && attachments.length === 0) return
     const attLines = attachments.map(a => `[已附带文件: ${a.name} -> ${a.savedPath}]`)
     const finalText = [...attLines, baseText || '请帮我阅读并整理以上内容'].join('\n')
     setInput('')
     setAttachments([])
-    await props.onSendMessage(finalText)
+    await props.onSendMessage(finalText, explicitMode ?? busySendMode)
   }
 
   return (
@@ -249,7 +313,31 @@ export function ChatView(props: ChatViewProps) {
         <div className="drop-overlay">松开鼠标即可将文件/图片投喂给 Hermes 处理或归档</div>
       )}
 
-      <div className="chat-scroll">
+      {props.session && (
+        <div className="session-context-bar">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <span className="session-context-title">{props.session.title}</span>
+            <span className={`channel-pill ${props.session.channel === '本地' ? 'local' : ''}`}>{props.session.channel}</span>
+            {props.isStreaming && (
+              <span className="status-bubble phase-streaming" style={{ padding: '2px 8px', fontSize: 11 }}>
+                <span className="status-bubble-dot pulse" />
+                <span>流式输出中</span>
+              </span>
+            )}
+          </div>
+          <button
+            className="msg-action-btn"
+            onClick={() => void props.onBranchSession()}
+            title="从当前会话创建独立分支继续探索"
+            type="button"
+          >
+            <IconBranch size={13} />
+            <span>创建分支</span>
+          </button>
+        </div>
+      )}
+
+      <div className="chat-scroll" ref={scrollRef}>
         <div className="chat-inner">
           {!props.session ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 20, paddingTop: 20 }}>
@@ -269,27 +357,142 @@ export function ChatView(props: ChatViewProps) {
             </div>
           ) : (
             props.session.messages.map(m =>
-              m.role === 'user' ? (
-                <div key={m.id} className="msg-user-row"><div className="msg-user-bubble">{m.text}</div></div>
+              m.isSystemNotice ? (
+                <div key={m.id} className="branch-divider">
+                  <span className="branch-divider-line" />
+                  <span className="branch-divider-pill">
+                    <IconBranch size={12} />
+                    <span>{m.intro ?? m.text}</span>
+                  </span>
+                  <span className="branch-divider-line" />
+                </div>
+              ) : m.role === 'user' ? (
+                <div key={m.id} className="msg-user-wrap">
+                  {editingMsgId === m.id ? (
+                    <div className="msg-edit-box">
+                      <textarea
+                        className="field-textarea"
+                        style={{ minHeight: 64 }}
+                        value={editingDraft}
+                        onChange={e => setEditingDraft(e.target.value)}
+                      />
+                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                        <button className="btn-secondary" style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => setEditingMsgId(null)} type="button">
+                          取消
+                        </button>
+                        <button
+                          className="btn-primary"
+                          style={{ padding: '4px 12px', fontSize: 11.5 }}
+                          disabled={!editingDraft.trim() || props.isStreaming}
+                          onClick={() => {
+                            const txt = editingDraft.trim()
+                            setEditingMsgId(null)
+                            if (txt) void props.onEditAndResend(m.id, txt)
+                          }}
+                          type="button"
+                        >
+                          重新发送
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="msg-user-row"><div className="msg-user-bubble">{m.text}</div></div>
+                      <div className="msg-user-actions">
+                        <button className="msg-action-btn" onClick={() => copyText(m.id, m.text ?? '')} title="复制消息" type="button">
+                          {copiedId === m.id ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                          <span>{copiedId === m.id ? '已复制' : '复制'}</span>
+                        </button>
+                        <button
+                          className="msg-action-btn"
+                          disabled={props.isStreaming}
+                          onClick={() => {
+                            setEditingMsgId(m.id)
+                            setEditingDraft(m.text ?? '')
+                          }}
+                          title="编辑并重新发送"
+                          type="button"
+                        >
+                          <IconEdit size={12} />
+                          <span>编辑</span>
+                        </button>
+                        <button
+                          className="msg-action-btn"
+                          disabled={props.isStreaming}
+                          onClick={() => void props.onBranchSession(m.id)}
+                          title="从这条消息处创建新分支"
+                          type="button"
+                        >
+                          <IconBranch size={12} />
+                          <span>分支</span>
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
               ) : (
                 <div key={m.id} className="msg-assistant">
+                  {m.statusBubble && (
+                    <StatusBubblePill
+                      bubble={m.statusBubble}
+                      onRetry={m.statusBubble.phase === 'error' ? () => void props.onRetryMessage(m.id) : undefined}
+                    />
+                  )}
+                  {m.thinking && m.thinking.trim().length > 0 && (
+                    <ThinkingFold content={m.thinking} streaming={m.streaming} />
+                  )}
                   {m.tools && m.tools.length > 0 && <CollapsibleToolTrace tools={m.tools} />}
-                  <div className="assistant-prose">
-                    <MarkdownBody content={m.intro ?? m.text ?? ''} />
-                    {m.bullets && <ul>{m.bullets.map((b, idx) => <li key={idx}><strong>{b.lead}</strong> — {b.text}</li>)}</ul>}
-                  </div>
-                  {(m.intro || m.text) && (m.intro ?? m.text ?? '').length > 80 && (
+                  {(m.intro || m.text || (m.bullets && m.bullets.length > 0)) && (
+                    <div className={`assistant-prose ${m.streaming ? 'is-streaming' : ''}`}>
+                      <MarkdownBody content={m.intro ?? m.text ?? ''} />
+                      {m.streaming && <span className="stream-cursor" aria-hidden="true" />}
+                      {m.bullets && <ul>{m.bullets.map((b, idx) => <li key={idx}><strong>{b.lead}</strong> — {b.text}</li>)}</ul>}
+                    </div>
+                  )}
+                  {!m.streaming && (m.intro || m.text) && (
                     <div className="msg-actions-row">
                       <button
-                        className="composer-quick-link"
-                        onClick={() => {
-                          const title = `复盘_${new Date().toISOString().slice(0, 10)}_${m.id.slice(-4)}.md`
-                          void props.onSaveArchiveDoc(title, m.intro ?? m.text ?? '')
-                        }}
+                        className="msg-action-btn"
+                        onClick={() => copyText(m.id, m.intro ?? m.text ?? '')}
+                        title="复制回复"
                         type="button"
                       >
-                        存入工作台资料库
+                        {copiedId === m.id ? <IconCheck size={12} /> : <IconCopy size={12} />}
+                        <span>{copiedId === m.id ? '已复制' : '复制'}</span>
                       </button>
+                      <button
+                        className="msg-action-btn"
+                        disabled={props.isStreaming}
+                        onClick={() => void props.onRetryMessage(m.id)}
+                        title="重新生成本条回复"
+                        type="button"
+                      >
+                        <IconRefresh size={12} />
+                        <span>重试</span>
+                      </button>
+                      <button
+                        className="msg-action-btn"
+                        disabled={props.isStreaming}
+                        onClick={() => void props.onBranchSession(m.id)}
+                        title="从此处分叉新会话继续探索"
+                        type="button"
+                      >
+                        <IconBranch size={12} />
+                        <span>分支</span>
+                      </button>
+                      {(m.intro ?? m.text ?? '').length > 80 && (
+                        <button
+                          className="msg-action-btn"
+                          onClick={() => {
+                            const title = `复盘_${new Date().toISOString().slice(0, 10)}_${m.id.slice(-4)}.md`
+                            void props.onSaveArchiveDoc(title, m.intro ?? m.text ?? '')
+                          }}
+                          type="button"
+                        >
+                          <IconFile size={12} />
+                          <span>存资料库</span>
+                        </button>
+                      )}
                     </div>
                   )}
                   {m.note && <div className="assistant-note">{m.note}</div>}
@@ -313,7 +516,7 @@ export function ChatView(props: ChatViewProps) {
                     <div className="artifact-card" onClick={props.onOpenArtifact} role="button" tabIndex={0}>
                       <div className="artifact-head">
                         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                          <div className="artifact-icon">📄</div>
+                          <div className="artifact-icon"><IconFile size={17} /></div>
                           <div>
                             <div style={{ fontWeight: 600 }}>{m.artifact.title}</div>
                             <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{m.artifact.sub}</div>
@@ -340,9 +543,45 @@ export function ChatView(props: ChatViewProps) {
 
       <div className="composer-wrap">
         <div className="composer-inner">
+          {props.queuedItems.length > 0 && (
+            <div className="queue-tray">
+              <div className="queue-tray-head">
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <IconQueue size={12} />
+                  <span>待发送队列（{props.queuedItems.length}）· 当前回复完成后依次自动执行</span>
+                </span>
+              </div>
+              {props.queuedItems.map((q, idx) => (
+                <div key={q.id} className="queue-item-row">
+                  <span className="queue-idx">{idx + 1}</span>
+                  <span className="queue-item-text" title={q.text}>{q.text}</span>
+                  <button
+                    className="queue-act-btn steer"
+                    onClick={() => props.onSteerQueued(q.id)}
+                    title="中断当前生成并立即执行此条"
+                    type="button"
+                  >
+                    <IconZap size={11} />
+                    <span>插队</span>
+                  </button>
+                  <button
+                    className="queue-act-btn"
+                    onClick={() => props.onRemoveQueued(q.id)}
+                    title="移出队列"
+                    type="button"
+                  >
+                    ×
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
           {!props.session && props.draftProject && (
             <div className="draft-route-bar">
-              <span>📁 新会话已绑定项目：{props.draftProject.name}（{props.draftProject.path}）</span>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <IconFolder size={13} />
+                <span>新会话已绑定项目：{props.draftProject.name}（{props.draftProject.path}）</span>
+              </span>
               <button className="draft-route-toggle" onClick={props.onClearDraftProject} type="button">
                 取消绑定
               </button>
@@ -353,7 +592,10 @@ export function ChatView(props: ChatViewProps) {
               {attachments.map(att => (
                 <div key={att.id} className="attachment-chip">
                   {att.previewUrl && <img className="attachment-thumb" src={att.previewUrl} alt={att.name} />}
-                  <span>{att.kind === 'article' ? '📝' : att.kind === 'image' ? '🖼' : '📎'} {att.name}</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    {att.kind === 'article' ? <IconFile size={12} /> : att.kind === 'image' ? <IconImage size={12} /> : <IconPaperclip size={12} />}
+                    <span>{att.name}</span>
+                  </span>
                   <button
                     className="attachment-remove"
                     onClick={() => setAttachments(prev => prev.filter(x => x.id !== att.id))}
@@ -516,14 +758,15 @@ export function ChatView(props: ChatViewProps) {
                       </button>
                       <button
                         className="btn-primary"
-                        style={{ flex: 1, padding: '5px 10px', fontSize: 11.5 }}
+                        style={{ flex: 1, padding: '5px 10px', fontSize: 11.5, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 5 }}
                         onClick={() => {
                           setModelPopoverOpen(false)
                           props.onOpenModelManager()
                         }}
                         type="button"
                       >
-                        ⚙ 管理模型与提供商
+                        <IconSliders size={13} />
+                        <span>管理模型与提供商</span>
                       </button>
                     </div>
                   </div>
@@ -586,6 +829,30 @@ export function ChatView(props: ChatViewProps) {
                 )}
               </div>
             </div>
+            {props.isStreaming && (
+              <div className="composer-controls-right">
+                <div className="queue-mode-seg" role="group" aria-label="运行中发送方式">
+                  <button
+                    className={`queue-mode-btn ${busySendMode === 'queue' ? 'active' : ''}`}
+                    onClick={() => setBusySendMode('queue')}
+                    title="新消息先进入等待队列，等当前回复完成后自动发送"
+                    type="button"
+                  >
+                    <IconQueue size={11} />
+                    <span>排队等待</span>
+                  </button>
+                  <button
+                    className={`queue-mode-btn steer ${busySendMode === 'steer' ? 'active' : ''}`}
+                    onClick={() => setBusySendMode('steer')}
+                    title="在当前任务的下一个安全点原生注入纠偏指令，保留已完成进度并顺势调整方向"
+                    type="button"
+                  >
+                    <IconZap size={11} />
+                    <span>插队纠偏</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="composer-bar">
@@ -595,13 +862,26 @@ export function ChatView(props: ChatViewProps) {
               onChange={e => setInput(e.target.value)}
               onPaste={handlePaste}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void handleSend() } }}
-              placeholder="说点什么，或直接粘贴截图 / 拖入文档长文…"
+              placeholder={
+                props.isStreaming
+                  ? busySendMode === 'queue'
+                    ? '输入下一条任务（回车加入等待队列）…'
+                    : '输入新指令（回车立即中断并插队发送）…'
+                  : '说点什么，或直接粘贴截图 / 拖入文档长文…'
+              }
             />
-            {props.isStreaming ? (
-              <button className="send-btn" onClick={() => void props.onInterrupt()} type="button" aria-label="停止生成">■</button>
-            ) : (
-              <button className="send-btn" onClick={() => void handleSend()} type="button" aria-label="发送消息">↑</button>
+            {props.isStreaming && (
+              <button className="stop-btn" onClick={() => void props.onInterrupt()} type="button" title="停止当前生成" aria-label="停止生成">■</button>
             )}
+            <button
+              className="send-btn"
+              onClick={() => void handleSend()}
+              type="button"
+              title={props.isStreaming ? (busySendMode === 'queue' ? '加入等待队列' : '中断并立即插队') : '发送消息'}
+              aria-label="发送消息"
+            >
+              {props.isStreaming && busySendMode === 'queue' ? <IconQueue size={15} /> : props.isStreaming && busySendMode === 'steer' ? <IconZap size={15} /> : '↑'}
+            </button>
           </div>
 
           <div className="composer-signature" aria-hidden="true">zeroxcore</div>

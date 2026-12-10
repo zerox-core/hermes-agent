@@ -385,6 +385,32 @@ ticket = _session_ticket(Path(ep.profile_id), ep, purpose=purpose, scope='host' 
 print(json.dumps({'ticket': ticket}), flush=True)
 "#;
 
+pub fn invalidate_endpoint(state: &SharedHarnessState, app_data_dir: &Path) {
+    let _ = fs::remove_file(gateway_cache::cache_path(app_data_dir));
+    if let Ok(mut guard) = state.lock() {
+        guard.endpoint = None;
+    }
+}
+
+pub fn ensure_endpoint_and_ticket(
+    state: &SharedHarnessState,
+    app_data_dir: &Path,
+    purpose: &str,
+) -> Result<(HarnessEndpoint, String), String> {
+    let (ep, _, _) = ensure_endpoint(state, app_data_dir, false)?;
+    match mint_ticket(state, app_data_dir, &ep, purpose) {
+        Ok(ticket) => Ok((ep, ticket)),
+        Err(_) => {
+            // Cached endpoint may be stale after a gateway restart (new port / instance_id).
+            // Invalidate cache, force-refresh endpoint, and retry minting once.
+            invalidate_endpoint(state, app_data_dir);
+            let (fresh_ep, _, _) = ensure_endpoint(state, app_data_dir, true)?;
+            let ticket = mint_ticket(state, app_data_dir, &fresh_ep, purpose)?;
+            Ok((fresh_ep, ticket))
+        }
+    }
+}
+
 pub fn mint_ticket(
     state: &SharedHarnessState,
     app_data_dir: &Path,

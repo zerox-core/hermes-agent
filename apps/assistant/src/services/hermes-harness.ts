@@ -18,6 +18,7 @@ export interface NativeSessionSummary {
   last_active?: number | null
   message_count?: number | null
   pinned?: boolean | null
+  archived?: boolean | null
 }
 
 export interface NativeStoredMessage {
@@ -127,6 +128,37 @@ export interface NativeSkillItem {
   enabled?: boolean
   locked?: boolean
   category?: string
+}
+
+export interface GatewayStatusInfo {
+  version?: string
+  gateway_running?: boolean
+  gateway_state?: string
+  active_sessions?: number
+  active_agents?: number
+  gateway_platforms?: Record<string, unknown>
+  components?: {
+    platforms?: { status?: string; configured?: number; connected?: number }
+  }
+  disk?: { used_percent?: number; free_mb?: number }
+}
+
+export interface MessagingPlatformInfo {
+  id: string
+  label: string
+  enabled: boolean
+  configured: boolean
+  state: string
+  detail?: string
+}
+
+export interface McpServerInfo {
+  name: string
+  enabled: boolean
+  transport?: string
+  command?: string
+  url?: string
+  source?: string
 }
 
 export interface LocalMemoryEntry {
@@ -252,7 +284,7 @@ export class HermesHarnessClient {
     const safeLimit = Math.min(Math.max(1, Math.floor(limit)), 100)
     const res = await this.httpRequest<{ sessions?: NativeSessionSummary[] } | NativeSessionSummary[]>(
       'GET',
-      `/api/sessions?limit=${safeLimit}&offset=0&min_messages=0&order=recent`
+      `/api/sessions?limit=${safeLimit}&offset=0&min_messages=0&order=recent&include_archived=true`
     )
     if (Array.isArray(res)) return res
     return Array.isArray(res?.sessions) ? res.sessions : []
@@ -319,6 +351,134 @@ export class HermesHarnessClient {
       deleted: typeof res?.deleted === 'number' ? res.deleted : sessionIds.length,
       skipped_active: Array.isArray(res?.skipped_active) ? res.skipped_active : undefined
     }
+  }
+
+  private async patchSessionFenced(sessionId: string, fields: Record<string, unknown>): Promise<void> {
+    const enc = encodeURIComponent(sessionId)
+    const requestId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+
+    let expectedRevision: number | null = null
+    let expectedGeneration: number | null = null
+    let snapshotRouteMissing = false
+
+    try {
+      const snap = await this.httpRequest<{
+        exists?: boolean
+        runtime_revision?: number
+        runtime_generation?: number
+      }>('GET', `/api/sessions/${enc}/mutation-snapshot`)
+      if (snap && snap.exists === false) return
+      if (typeof snap?.runtime_revision === 'number') expectedRevision = snap.runtime_revision
+      if (typeof snap?.runtime_generation === 'number') expectedGeneration = snap.runtime_generation
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (msg.includes('No such API endpoint')) {
+        snapshotRouteMissing = true
+      } else {
+        throw err
+      }
+    }
+
+    const body: Record<string, unknown> = { ...fields }
+    if (!snapshotRouteMissing) {
+      body.request_id = requestId
+      if (expectedRevision !== null) body.expected_revision = expectedRevision
+      if (expectedGeneration !== null) body.expected_generation = expectedGeneration
+    }
+    await this.httpRequest('PATCH', `/api/sessions/${enc}`, body)
+  }
+
+  async archiveSession(sessionId: string, archived: boolean): Promise<void> {
+    await this.patchSessionFenced(sessionId, archived ? { archived: true, pinned: false } : { archived: false })
+  }
+
+  async renameSession(sessionId: string, title: string): Promise<void> {
+    const clean = title.trim()
+    if (!clean) return
+    await this.patchSessionFenced(sessionId, { title: clean })
+  }
+
+  async forkSession(sessionId: string, title?: string): Promise<{ id: string; title?: string }> {
+    const enc = encodeURIComponent(sessionId)
+    const body: Record<string, unknown> = {}
+    if (title && title.trim()) body.title = title.trim()
+    const res = await this.httpRequest<{
+      session?: { id?: string; title?: string }
+      id?: string
+      title?: string
+    }>('POST', `/api/sessions/${enc}/fork`, body)
+    const id = res?.session?.id ?? res?.id
+    if (!id) throw new Error('网关未返回分支会话 ID')
+    return { id, title: res?.session?.title ?? res?.title }
+  }
+
+  async getGatewayStatus(): Promise<GatewayStatusInfo> {
+    const res = await this.httpRequest<GatewayStatusInfo>('GET', '/api/status')
+    return res && typeof res === 'object' ? res : {}
+  }
+
+  async listMessagingPlatforms(): Promise<MessagingPlatformInfo[]> {
+    const res = await this.httpRequest<{ platforms?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>>(
+      'GET',
+      '/api/messaging/platforms'
+    )
+    const rows = Array.isArray(res) ? res : Array.isArray(res?.platforms) ? res.platforms : []
+    return rows
+      .map(p => ({
+        id: String(p.id ?? p.platform ?? '').trim(),
+        label: String(p.label ?? p.name ?? p.id ?? '').trim(),
+        enabled: Boolean(p.enabled),
+        configured: Boolean(p.configured),
+        state: String(p.state ?? (p.connected ? 'connected' : p.configured ? 'configured' : 'unconfigured')),
+        detail: typeof p.error === 'string' && p.error ? p.error : typeof p.detail === 'string' ? p.detail : undefined
+      }))
+      .filter(p => p.id)
+  }
+
+  async testMessagingPlatform(platformId: string): Promise<{ ok: boolean; message: string }> {
+    const res = await this.httpRequest<{ ok?: boolean; state?: string; detail?: string; message?: string; error?: string }>(
+      'POST',
+      `/api/messaging/platforms/${encodeURIComponent(platformId)}/test`
+    )
+    const ok = Boolean(res?.ok ?? res?.state === 'connected')
+    const message = String(res?.message ?? res?.detail ?? res?.error ?? (ok ? '渠道连通正常' : '渠道未连接'))
+    return { ok, message }
+  }
+
+  async listMcpServers(): Promise<McpServerInfo[]> {
+    const res = await this.httpRequest<{ servers?: Array<Record<string, unknown>> } | Array<Record<string, unknown>>>(
+      'GET',
+      '/api/mcp/servers'
+    )
+    const rows = Array.isArray(res) ? res : Array.isArray(res?.servers) ? res.servers : []
+    return rows
+      .map(s => ({
+        name: String(s.name ?? '').trim(),
+        enabled: s.enabled !== false,
+        transport: typeof s.transport === 'string' ? s.transport : s.url ? 'http' : 'stdio',
+        command: typeof s.command === 'string' ? s.command : undefined,
+        url: typeof s.url === 'string' ? s.url : undefined,
+        source: typeof s.source === 'string' ? s.source : undefined
+      }))
+      .filter(s => s.name)
+  }
+
+  async toggleMcpServer(name: string, enabled: boolean): Promise<void> {
+    await this.httpRequest('PUT', `/api/mcp/servers/${encodeURIComponent(name)}/enabled`, { enabled })
+  }
+
+  async testMcpServer(name: string): Promise<{ ok: boolean; message: string }> {
+    const res = await this.httpRequest<{ ok?: boolean; tools_count?: number; detail?: string; message?: string; error?: string }>(
+      'POST',
+      `/api/mcp/servers/${encodeURIComponent(name)}/test`
+    )
+    const ok = Boolean(res?.ok)
+    const countHint = typeof res?.tools_count === 'number' ? `（发现 ${res.tools_count} 个工具）` : ''
+    const message = String(res?.message ?? res?.detail ?? res?.error ?? (ok ? `连接正常${countHint}` : '测试失败'))
+    return { ok, message }
   }
 
   async getModelInfo(): Promise<NativeModelInfo> {
@@ -527,6 +687,63 @@ export class HermesHarnessClient {
     await this.httpRequest('DELETE', `/api/providers/custom-endpoints/${encodeURIComponent(endpointId)}`)
   }
 
+  async probeCustomEndpointModels(payload: {
+    base_url: string
+    api_key?: string
+    api_mode?: string
+    model?: string
+    provider_id?: string
+  }): Promise<{ ok: boolean; models: string[]; message?: string }> {
+    const out = new Set<string>()
+    let message = ''
+    try {
+      const res = await this.httpRequest<{ ok?: boolean; models?: string[]; message?: string }>(
+        'POST',
+        '/api/providers/custom-endpoints/validate',
+        {
+          name: payload.provider_id || 'probe',
+          base_url: payload.base_url,
+          api_key: payload.api_key || '',
+          api_mode: payload.api_mode || '',
+          model: payload.model || ''
+        }
+      )
+      if (Array.isArray(res?.models)) {
+        for (const m of res.models) {
+          if (typeof m === 'string' && m.trim()) out.add(m.trim())
+        }
+      }
+      if (res?.message) message = res.message
+    } catch (err) {
+      message = err instanceof Error ? err.message : String(err)
+    }
+
+    // If probing without re-entering API key returned no models (key lives in gateway config.yaml),
+    // fall back to the gateway's live /api/models catalog for this provider.
+    if (out.size === 0 && payload.provider_id) {
+      try {
+        const raw = await this.httpRequest<unknown>('GET', '/api/model/options?refresh=1')
+        const catalog = parseModelOptionsResponse(raw)
+        const target = payload.provider_id.trim().toLowerCase()
+        for (const row of catalog) {
+          const prov = (row.provider ?? '').trim().toLowerCase()
+          const mdl = (row.model ?? '').trim()
+          if (prov === target && mdl) {
+            out.add(mdl)
+          }
+        }
+      } catch {
+        // ignore fallback error
+      }
+    }
+
+    return {
+      ok: out.size > 0,
+      models: Array.from(out),
+      message: out.size > 0 ? undefined : message || '未扫描到可用模型，可检查 Base URL / API Key 或手动补充'
+    }
+  }
+
   async getGatewayConfig(): Promise<Record<string, unknown>> {
     const res = await this.httpRequest<Record<string, unknown>>('GET', '/api/config')
     return res && typeof res === 'object' ? res : {}
@@ -640,12 +857,30 @@ export class HermesHarnessClient {
     return res.session_id ?? sessionId
   }
 
-  async submitPrompt(sessionId: string, text: string): Promise<void> {
+  async getSessionInfo(sessionId: string): Promise<{ execution_generation?: number; execution_state?: string }> {
+    return this.request<{ execution_generation?: number; execution_state?: string }>('session.info', {
+      session_id: sessionId
+    })
+  }
+
+  async submitPrompt(sessionId: string, text: string): Promise<{ admission_id?: string; execution_generation?: number; status?: string }> {
     const submissionId = `sub_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`
-    await this.request('prompt.submit', {
+    return this.request<{ admission_id?: string; execution_generation?: number; status?: string }>('prompt.submit', {
       session_id: sessionId,
       text,
       submission_id: submissionId
+    })
+  }
+
+  async steerSession(
+    sessionId: string,
+    text: string,
+    executionGeneration: number
+  ): Promise<{ status?: 'queued' | 'rejected'; delivered?: boolean; execution_generation?: number }> {
+    return this.request<{ status?: 'queued' | 'rejected'; delivered?: boolean; execution_generation?: number }>('session.steer', {
+      session_id: sessionId,
+      text,
+      execution_generation: executionGeneration
     })
   }
 

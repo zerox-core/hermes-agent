@@ -212,37 +212,58 @@ async fn harness_http_request(
     body: Option<Value>,
 ) -> Result<Value, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let (ep, _, _) = hermes_harness::ensure_endpoint(state.inner(), &dir, false)?;
-    let ticket = hermes_harness::mint_ticket(state.inner(), &dir, &ep, "native-http")?;
-    let url = format!("{}{}", ep.api_origin, path);
-
     let client = reqwest::Client::builder()
         .no_proxy()
         .build()
         .map_err(|e| e.to_string())?;
 
-    let req = match method.to_uppercase().as_str() {
-        "POST" => client.post(&url),
-        "PUT" => client.put(&url),
-        "PATCH" => client.patch(&url),
-        "DELETE" => client.delete(&url),
-        _ => client.get(&url),
-    }
-    .header("X-Hermes-Gateway-Ticket", ticket);
+    for attempt in 0..2 {
+        let (ep, ticket) = if attempt == 0 {
+            hermes_harness::ensure_endpoint_and_ticket(state.inner(), &dir, "native-http")?
+        } else {
+            hermes_harness::invalidate_endpoint(state.inner(), &dir);
+            let (fresh_ep, _, _) = hermes_harness::ensure_endpoint(state.inner(), &dir, true)?;
+            let fresh_ticket =
+                hermes_harness::mint_ticket(state.inner(), &dir, &fresh_ep, "native-http")?;
+            (fresh_ep, fresh_ticket)
+        };
 
-    let req = if let Some(json_body) = body {
-        req.json(&json_body)
-    } else {
-        req
-    };
+        let url = format!("{}{}", ep.api_origin, path);
+        let req = match method.to_uppercase().as_str() {
+            "POST" => client.post(&url),
+            "PUT" => client.put(&url),
+            "PATCH" => client.patch(&url),
+            "DELETE" => client.delete(&url),
+            _ => client.get(&url),
+        }
+        .header("X-Hermes-Gateway-Ticket", ticket);
 
-    let resp = req.send().await.map_err(|e| e.to_string())?;
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| e.to_string())?;
-    if !status.is_success() {
-        return Err(format!("Gateway HTTP {}: {}", status.as_u16(), text));
+        let req = if let Some(ref json_body) = body {
+            req.json(json_body)
+        } else {
+            req
+        };
+
+        let resp = match req.send().await {
+            Ok(r) => r,
+            Err(e) if attempt == 0 => {
+                let _ = e;
+                continue;
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+
+        let status = resp.status();
+        let text = resp.text().await.map_err(|e| e.to_string())?;
+        if status.as_u16() == 401 && attempt == 0 {
+            continue;
+        }
+        if !status.is_success() {
+            return Err(format!("Gateway HTTP {}: {}", status.as_u16(), text));
+        }
+        return serde_json::from_str(&text).or_else(|_| Ok(Value::String(text)));
     }
-    serde_json::from_str(&text).or_else(|_| Ok(Value::String(text)))
+    Err("Gateway request failed after reconnect retry".to_string())
 }
 
 #[tauri::command]
@@ -251,8 +272,8 @@ async fn harness_get_ws_url(
     state: tauri::State<'_, SharedHarnessState>,
 ) -> Result<String, String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let (ep, _, _) = hermes_harness::ensure_endpoint(state.inner(), &dir, false)?;
-    let ticket = hermes_harness::mint_ticket(state.inner(), &dir, &ep, "interactive")?;
+    let (ep, ticket) =
+        hermes_harness::ensure_endpoint_and_ticket(state.inner(), &dir, "interactive")?;
     let ws_origin = ep
         .api_origin
         .replacen("https://", "wss://", 1)
@@ -267,8 +288,8 @@ async fn harness_ws_connect(
     ws_state: tauri::State<'_, WsBridgeState>,
 ) -> Result<(), String> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    let (ep, _, _) = hermes_harness::ensure_endpoint(state.inner(), &dir, false)?;
-    let ticket = hermes_harness::mint_ticket(state.inner(), &dir, &ep, "interactive")?;
+    let (ep, ticket) =
+        hermes_harness::ensure_endpoint_and_ticket(state.inner(), &dir, "interactive")?;
     let ws_origin = ep
         .api_origin
         .replacen("https://", "wss://", 1)
