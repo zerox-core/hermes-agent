@@ -1,24 +1,18 @@
 import { useState } from 'react'
 
-import type { AssistantSession, CloudEnvMode, EndpointKind, LeaseSnapshot, ThemeMode } from '../types/assistant'
+import type { AssistantSession, ThemeMode } from '../types/assistant'
 
 interface TopBarProps {
-  endpoint: EndpointKind
-  cloudEnvMode: CloudEnvMode
-  localBridgeEnabled: boolean
-  lease: LeaseSnapshot
   localGatewayWarm: boolean
   theme: ThemeMode
   sidebarOpen: boolean
-  inspectorOpen: boolean
   activeTasks: AssistantSession[]
-  onToggleLocalBridge: () => void
   onSelectTheme: (theme: ThemeMode) => void
   onToggleSidebar: () => void
-  onToggleInspector: () => void
   onToggleMobileSidebar: () => void
   onOpenCommand: () => void
   onOpenSettings: () => void
+  onReconnectGateway: () => Promise<void>
   onJumpSession: (id: string) => void
   onApproveTask: (id: string) => void
   onPauseTask: (id: string) => void
@@ -26,24 +20,6 @@ interface TopBarProps {
 
 export function TopBar(props: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'task' | null>(null)
-
-  const envLabel =
-    props.cloudEnvMode === 'local_only'
-      ? '本地开发'
-      : props.cloudEnvMode === 'sandbox'
-        ? '测试沙盒'
-        : '生产云端'
-
-  const statusText =
-    props.cloudEnvMode === 'local_only'
-      ? props.localGatewayWarm
-        ? '本地网关在线 · 不触碰生产云端'
-        : '本地网关待机 · 点击连接'
-      : props.cloudEnvMode === 'sandbox'
-        ? '测试沙盒隔离中 · 本地桥接就绪'
-        : props.endpoint === 'cloud' && props.lease.readOnly
-          ? 'Hub 只读（他端持有）'
-          : '本地直连 + 云端已同步'
 
   return (
     <header className="topbar">
@@ -63,29 +39,17 @@ export function TopBar(props: TopBarProps) {
         </button>
 
         <button
-          className={`pill-btn env-pill ${props.cloudEnvMode === 'sandbox' ? 'sandbox' : ''}`}
-          onClick={props.onOpenSettings}
-          title="点击切换环境档位（本地开发 / 测试沙盒 / 生产云端）"
+          className="pill-btn"
+          onClick={() => {
+            if (props.localGatewayWarm) props.onOpenSettings()
+            else void props.onReconnectGateway()
+          }}
+          title="开发隔离版默认仅连本地，不写入生产云端；点击打开模型与能力配置"
           type="button"
         >
-          <span className={`dot ${props.cloudEnvMode === 'sandbox' ? 'dot-amber' : props.localGatewayWarm ? 'dot-green' : 'dot-muted'}`} />
-          <span>{envLabel}</span>
+          <span className={`dot ${props.localGatewayWarm ? 'dot-green' : 'dot-amber'}`} />
+          <span>{props.localGatewayWarm ? '开发隔离 · 本地在线' : '本地待机 · 点击重连'}</span>
         </button>
-
-        <button className="status-pill" onClick={props.onOpenSettings} type="button">
-          <span>{statusText}</span>
-        </button>
-
-        {props.cloudEnvMode !== 'local_only' && (
-          <button
-            className={`pill-btn ${props.localBridgeEnabled ? 'active-pill' : ''}`}
-            onClick={props.onToggleLocalBridge}
-            title="开启后，跨端/云端会话可直接按需调用本机桌面文件与工具，无需切换窗口"
-            type="button"
-          >
-            <span>{props.localBridgeEnabled ? '本机桥接：开' : '本机桥接：关'}</span>
-          </button>
-        )}
       </div>
 
       <div className="topbar-right">
@@ -101,21 +65,11 @@ export function TopBar(props: TopBarProps) {
 
         <button className="icon-sq-btn" onClick={props.onOpenCommand} title="命令面板 (Ctrl+K)" type="button" aria-label="命令面板">⌘</button>
 
-        <button
-          className={`icon-sq-btn ${props.inspectorOpen ? 'active' : ''}`}
-          onClick={props.onToggleInspector}
-          title={props.inspectorOpen ? '收起右侧面板 (Ctrl+\\)' : '展开右侧面板 (Ctrl+\\)'}
-          type="button"
-          aria-label="开关右侧面板"
-        >
-          ◫
-        </button>
-
-        <button className="user-avatar" onClick={props.onOpenSettings} title="连接与配置中心" type="button" aria-label="连接与设置">J</button>
+        <button className="user-avatar" onClick={props.onOpenSettings} title="模型与能力配置" type="button" aria-label="模型与能力配置">J</button>
       </div>
 
       {openMenu === 'task' && (
-        <div className="popover" style={{ right: 96, minWidth: 288 }}>
+        <div className="popover" style={{ right: 56, minWidth: 288 }}>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', padding: '4px 8px 8px' }}>Agent 后台任务与审批（{props.activeTasks.length}）</div>
           {props.activeTasks.length === 0 ? (
             <div style={{ padding: 12, textAlign: 'center', color: 'var(--text-tertiary)', fontSize: 12 }}>全部后台任务与审批已处理完毕</div>

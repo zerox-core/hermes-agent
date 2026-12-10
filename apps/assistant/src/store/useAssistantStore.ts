@@ -5,6 +5,7 @@ import {
   type CustomEndpointPayload,
   type CustomEndpointRecord,
   extractMessageText,
+  extractProvidersFromConfig,
   type HarnessWsEvent,
   HermesHarnessClient,
   type LocalMemoryEntry,
@@ -480,7 +481,7 @@ export function useAssistantStore() {
             }
           }
         }
-        const [modelInfo, modelFetchRes, loadedSoul, loadedMems, loadedSkills, loadedDocs, loadedCron, loadedProjects, loadedCfg] = await Promise.all([
+        const [modelInfo, modelFetchRes, loadedSoul, loadedMems, loadedSkills, loadedDocs, loadedCron, loadedProjects, loadedCfg, loadedEps] = await Promise.all([
           harness.getModelInfo().catch(() => null),
           fetchModelsWithRetry(),
           harness.readSoulMd().catch(() => ''),
@@ -490,6 +491,7 @@ export function useAssistantStore() {
           harness.listCronJobs().catch(() => []),
           harness.listProjects().catch(() => []),
           harness.getGatewayConfig().catch(() => ({}) as Record<string, unknown>),
+          harness.listCustomEndpoints().catch(() => [] as CustomEndpointRecord[]),
           refreshNativeSessions().catch(() => undefined)
         ])
         const modelOpts = modelFetchRes.opts
@@ -502,6 +504,8 @@ export function useAssistantStore() {
           const webObj = (loadedCfg.web as Record<string, unknown> | undefined) ?? {}
           setPermissions(prev => ({ ...prev, webSearch: webObj.keyless_rescue !== false }))
         }
+        const mergedEndpoints = loadedEps.length > 0 ? loadedEps : extractProvidersFromConfig(loadedCfg ?? {})
+        if (mergedEndpoints.length > 0) setCustomEndpoints(mergedEndpoints)
         if (Array.isArray(loadedDocs) && loadedDocs.length > 0) {
           setArchiveDocs(loadedDocs)
           setActiveDocName(loadedDocs[0].name)
@@ -1037,11 +1041,12 @@ export function useAssistantStore() {
   const loadControlCenterData = useCallback(async () => {
     if (!harness.isAvailable()) return
     const [eps, cfg, jobs] = await Promise.all([
-      harness.listCustomEndpoints().catch(() => []),
+      harness.listCustomEndpoints().catch(() => [] as CustomEndpointRecord[]),
       harness.getGatewayConfig().catch(() => ({}) as Record<string, unknown>),
       harness.listCronJobs().catch(() => [])
     ])
-    setCustomEndpoints(eps)
+    const resolvedEps = eps.length > 0 ? eps : extractProvidersFromConfig(cfg)
+    setCustomEndpoints(resolvedEps)
     setRawGatewayConfig(cfg)
     setCronJobs(jobs)
     const agentCfg = (cfg.agent as Record<string, unknown> | undefined) ?? {}
@@ -1066,6 +1071,20 @@ export function useAssistantStore() {
     [loadControlCenterData, notify, refreshModels]
   )
 
+  const activateCustomEndpoint = useCallback(
+    async (endpointId: string) => {
+      if (!harness.isAvailable()) return
+      try {
+        await harness.activateCustomEndpoint(endpointId)
+        await Promise.all([loadControlCenterData(), refreshModels()])
+        notify(`已将「${endpointId}」设为默认提供商`)
+      } catch (err) {
+        notify(`切换默认提供商失败：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [loadControlCenterData, notify, refreshModels]
+  )
+
   const deleteCustomEndpoint = useCallback(
     async (endpointId: string) => {
       if (!harness.isAvailable()) return
@@ -1080,6 +1099,22 @@ export function useAssistantStore() {
     [loadControlCenterData, notify, refreshModels]
   )
 
+  const pickProjectFolder = useCallback(
+    async (initialDir?: string | null): Promise<string | null> => {
+      if (!harness.isAvailable()) {
+        notify('仅桌面客户端支持调用系统文件管理器选择目录')
+        return null
+      }
+      try {
+        return await harness.pickFolder(initialDir)
+      } catch (err) {
+        notify(`打开文件管理器失败：${err instanceof Error ? err.message : String(err)}`)
+        return null
+      }
+    },
+    [notify]
+  )
+
   const saveCapabilities = useCallback(
     async (patch: {
       webBackend: string
@@ -1088,6 +1123,7 @@ export function useAssistantStore() {
       ttsProvider: string
       ttsVoice: string
       videoProvider: string
+      extraChannels?: Array<{ id: string; name: string; kind: string; endpoint: string; model: string }>
     }) => {
       if (!harness.isAvailable()) {
         notify('浏览器预览模式无法写入本机网关')
@@ -1099,13 +1135,13 @@ export function useAssistantStore() {
           ...current,
           web: {
             ...((current.web as Record<string, unknown> | undefined) ?? {}),
-            backend: patch.webBackend || null,
+            backend: patch.webBackend.trim() || null,
             keyless_rescue: patch.webKeylessRescue
           },
           tts: {
             ...((current.tts as Record<string, unknown> | undefined) ?? {}),
-            provider: patch.ttsProvider,
-            voice: patch.ttsVoice || undefined
+            provider: patch.ttsProvider.trim() || 'edge',
+            voice: patch.ttsVoice.trim() || undefined
           }
         }
         if (patch.imageModel.trim()) {
@@ -1120,9 +1156,12 @@ export function useAssistantStore() {
             provider: patch.videoProvider.trim()
           }
         }
+        if (patch.extraChannels) {
+          nextConfig.assistant_channels = patch.extraChannels
+        }
         await harness.updateGatewayConfig(nextConfig)
         setRawGatewayConfig(nextConfig)
-        notify('能力中心配置已写入网关 config.yaml')
+        notify('能力与多渠道配置已写入网关 config.yaml')
       } catch (err) {
         notify(`保存能力配置失败：${err instanceof Error ? err.message : String(err)}`)
       }
@@ -1381,6 +1420,36 @@ export function useAssistantStore() {
     [activeSessionId, notify, refreshNativeSessions]
   )
 
+  const deleteSessionsBulk = useCallback(
+    async (ids: string[], groupLabel?: string) => {
+      const targetIds = ids.filter(id => id !== 'main')
+      if (targetIds.length === 0) return
+      const idSet = new Set(targetIds)
+      setSessions(prev => prev.filter(s => !idSet.has(s.id)))
+      if (activeSessionId && idSet.has(activeSessionId)) setActiveSessionId(null)
+      for (const id of targetIds) runtimeMapRef.current.delete(id)
+      if (harness.isAvailable()) {
+        try {
+          const res = await harness.bulkDeleteSessions(targetIds)
+          const skipped = res.skipped_active?.length ?? 0
+          if (skipped > 0) {
+            notify(`已清空「${groupLabel ?? '分组'}」${res.deleted} 条会话（${skipped} 条运行中已跳过）`)
+            await refreshNativeSessions().catch(() => undefined)
+          } else {
+            notify(`已删除「${groupLabel ?? '分组'}」下 ${res.deleted} 条会话`)
+          }
+          return
+        } catch (err) {
+          notify(`批量删除失败：${err instanceof Error ? err.message : String(err)}`)
+          await refreshNativeSessions().catch(() => undefined)
+          return
+        }
+      }
+      notify(`已移除 ${targetIds.length} 条会话`)
+    },
+    [activeSessionId, notify, refreshNativeSessions]
+  )
+
   const setCloudEnvMode = useCallback(
     (mode: CloudEnvMode) => {
       setCloudEnvModeState(mode)
@@ -1615,7 +1684,9 @@ export function useAssistantStore() {
     cronJobs,
     loadControlCenterData,
     saveCustomEndpoint,
+    activateCustomEndpoint,
     deleteCustomEndpoint,
+    pickProjectFolder,
     saveCapabilities,
     createCronJob,
     triggerCronJob,
@@ -1666,6 +1737,7 @@ export function useAssistantStore() {
     activeSession,
     selectSession,
     deleteSession,
+    deleteSessionsBulk,
     switchEndpointIntent,
     sessions,
     todayTasks,

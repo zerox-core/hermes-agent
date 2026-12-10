@@ -1,21 +1,23 @@
 import { useState } from 'react'
 
 import type { ArchiveDocEntry, NativeCronJob, NativeSkillItem } from '../services/hermes-harness'
-import type { AssistantTab, EndpointKind, LeaseSnapshot, PersonaConfig, RightPanelMode, WorkbenchTab } from '../types/assistant'
+import type { AssistantTab, DeviceInfo, PersonaConfig, RightPanelMode, WorkbenchTab } from '../types/assistant'
+import { formatScheduleZh, localizeSkill } from '../utils/skill-l10n'
 import { MarkdownBody } from './MarkdownBody'
 
 interface InspectorProps {
   rightMode: RightPanelMode
   assistantTab: AssistantTab
   workbenchTab: WorkbenchTab
-  endpoint: EndpointKind
-  lease: LeaseSnapshot
   localGatewayWarm: boolean
+  activeModelLabel: string
   persona: PersonaConfig
   memoryCount: number
   nativeSkills: NativeSkillItem[]
   skills: Record<string, boolean>
   permissions: Record<string, boolean>
+  devices: DeviceInfo[]
+  minimizeToTray: boolean
   archiveDocs: ArchiveDocEntry[]
   activeDocName: string
   activeDocContent: string
@@ -25,17 +27,20 @@ interface InspectorProps {
   onChangeWorkbenchTab: (t: WorkbenchTab) => void
   onOpenPersona: () => void
   onOpenMemory: () => void
+  onOpenModelManager: () => void
+  onOpenCapabilities: () => void
   onOpenSkillEditor: (skill: NativeSkillItem | null) => void
   onLockNativeSkill: (name: string, locked: boolean) => Promise<void>
   onToggleNativeSkill: (name: string, enabled: boolean) => Promise<void>
   onToggleSkill: (k: string) => void
   onTogglePermission: (k: string) => void
+  onToggleMinimizeToTray: () => Promise<void>
   onSelectArchiveDoc: (name: string) => Promise<void>
   onChangeActiveDocContent: (val: string) => void
   onSaveActiveDoc: (name: string, content: string) => Promise<void>
+  onCreateCronJob: (name: string, schedule: string, prompt: string) => Promise<void>
   onTriggerCronJob: (jobId: string) => Promise<void>
   onToggleCronJob: (jobId: string, paused: boolean) => Promise<void>
-  onOpenCronModal: () => void
   onCollapseInspector: () => void
 }
 
@@ -43,11 +48,27 @@ export function Inspector(props: InspectorProps) {
   const [skillQuery, setSkillQuery] = useState('')
   const [newDocName, setNewDocName] = useState('')
   const [previewRenderMode, setPreviewRenderMode] = useState<'rendered' | 'edit'>('rendered')
+  const [showNewCron, setShowNewCron] = useState(false)
+  const [cronName, setCronName] = useState('')
+  const [cronSchedule, setCronSchedule] = useState('0 21 * * *')
+  const [cronPrompt, setCronPrompt] = useState('')
+  const [cronSaving, setCronSaving] = useState(false)
 
-  const filteredNativeSkills = props.nativeSkills.filter(s => {
+  const localizedSkills = props.nativeSkills.map(s => ({
+    raw: s,
+    zh: localizeSkill(s)
+  }))
+
+  const filteredNativeSkills = localizedSkills.filter(({ raw, zh }) => {
     const q = skillQuery.trim().toLowerCase()
     if (!q) return true
-    return s.name.toLowerCase().includes(q) || (s.description ?? '').toLowerCase().includes(q)
+    return (
+      zh.titleZh.toLowerCase().includes(q) ||
+      zh.summaryZh.toLowerCase().includes(q) ||
+      zh.categoryZh.toLowerCase().includes(q) ||
+      raw.name.toLowerCase().includes(q) ||
+      (raw.description ?? '').toLowerCase().includes(q)
+    )
   })
 
   const isHtmlDoc =
@@ -64,6 +85,19 @@ export function Inspector(props: InspectorProps) {
     setPreviewRenderMode('edit')
   }
 
+  const handleCreateCron = async () => {
+    if (!cronName.trim() || !cronSchedule.trim() || !cronPrompt.trim()) return
+    setCronSaving(true)
+    try {
+      await props.onCreateCronJob(cronName.trim(), cronSchedule.trim(), cronPrompt.trim())
+      setCronName('')
+      setCronPrompt('')
+      setShowNewCron(false)
+    } finally {
+      setCronSaving(false)
+    }
+  }
+
   return (
     <aside className="inspector">
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -72,12 +106,11 @@ export function Inspector(props: InspectorProps) {
           <button className={`mode-seg-btn ${props.rightMode === 'workbench' ? 'active' : ''}`} onClick={() => props.onChangeRightMode('workbench')} type="button">工作台</button>
         </div>
         <button
-          className="icon-sq-btn"
-          style={{ width: 28, height: 28, fontSize: 12, flexShrink: 0 }}
+          className="inspector-collapse-btn"
           onClick={props.onCollapseInspector}
-          title="收起右侧面板 (Ctrl+\)"
+          title="收起右侧栏 (Ctrl+\)"
           type="button"
-          aria-label="收起右侧面板"
+          aria-label="收起右侧栏"
         >
           »
         </button>
@@ -86,18 +119,23 @@ export function Inspector(props: InspectorProps) {
       {props.rightMode === 'assistant' ? (
         <>
           <div className="assistant-hero">
-            <div className="hermes-orb"><span style={{ fontSize: 24, color: '#c95b38' }}>✦</span></div>
-            <div style={{ fontSize: 17, fontWeight: 700 }}>{props.persona.shortName}</div>
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--text-secondary)' }}>
-              <span className={`dot ${props.endpoint === 'cloud' && props.lease.readOnly ? 'dot-amber' : 'dot-green'}`} />
-              <span>{props.endpoint === 'cloud' ? (props.lease.readOnly ? '云端只读' : '云端 Hub 同步中') : '本地网关模式'}</span>
+            <div className="hermes-orb"><span style={{ fontSize: 22, color: '#c95b38' }}>✦</span></div>
+            <div style={{ fontSize: 16, fontWeight: 700 }}>{props.persona.shortName}</div>
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--text-secondary)' }}>
+              <span className={`dot ${props.localGatewayWarm ? 'dot-green' : 'dot-amber'}`} />
+              <span>{props.activeModelLabel || '本地网关在线'}</span>
             </div>
           </div>
 
-          <div className="tool-seg" role="tablist">
-            {([['identity', '身份'], ['skills', '技能'], ['permissions', '权限']] as const).map(([id, label]) => (
+          <div className="tool-seg tool-seg-4" role="tablist">
+            {([
+              ['identity', '档案', '👤'],
+              ['skills', '技能', '✦'],
+              ['cron', '定时', '⏰'],
+              ['permissions', '权限', '🛡']
+            ] as const).map(([id, label, icon]) => (
               <button key={id} className={`tool-seg-btn ${props.assistantTab === id ? 'active' : ''}`} onClick={() => props.onChangeAssistantTab(id)} type="button">
-                <span>{id === 'identity' ? '👤' : id === 'skills' ? '✦' : '🛡'}</span>
+                <span>{icon}</span>
                 <span>{label}</span>
               </button>
             ))}
@@ -121,9 +159,46 @@ export function Inspector(props: InspectorProps) {
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600 }}><span>{props.memoryCount} 份</span><span>›</span></div>
                 </button>
               </div>
+
+              <div className="widget-grid">
+                <button className="widget-tile widget-models" onClick={props.onOpenModelManager} type="button">
+                  <div>
+                    <div style={{ fontSize: 14.5, fontWeight: 700 }}>模型与通道</div>
+                    <div style={{ fontSize: 11, opacity: 0.86, marginTop: 2 }}>提供商 · 精选 ID</div>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600 }}><span>管理</span><span>›</span></div>
+                </button>
+                <button className="widget-tile widget-caps" onClick={props.onOpenCapabilities} type="button">
+                  <div>
+                    <div style={{ fontSize: 14.5, fontWeight: 700 }}>能力与扩展</div>
+                    <div style={{ fontSize: 11, opacity: 0.86, marginTop: 2 }}>搜索 · 多模态 · 渠道</div>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600 }}><span>配置</span><span>›</span></div>
+                </button>
+              </div>
+
               <div className="kv-card">
-                <div className="kv-row"><span style={{ color: 'var(--text-secondary)' }}>当前人设</span><span style={{ fontWeight: 500 }}>{props.persona.name}</span></div>
-                <div className="kv-row"><span style={{ color: 'var(--text-secondary)' }}>本地网关</span><span style={{ color: 'var(--accent-green)', display: 'inline-flex', alignItems: 'center', gap: 6 }}><span className="dot dot-green" />{props.localGatewayWarm ? '实时在线' : '待机中'}</span></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong style={{ fontSize: 12.5 }}>设备与常驻</strong>
+                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>开发隔离模式</span>
+                </div>
+                <div className="perm-row">
+                  <div>
+                    <div style={{ fontWeight: 500, fontSize: 12 }}>关闭时最小化到托盘</div>
+                    <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>保持后台定时任务与通知</div>
+                  </div>
+                  <button className={`switch ${props.minimizeToTray ? 'on' : ''}`} onClick={() => void props.onToggleMinimizeToTray()} type="button" aria-label="最小化到托盘" />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 2 }}>
+                  {props.devices.map(d => (
+                    <div key={d.id} className="kv-row" style={{ fontSize: 11.5 }}>
+                      <span style={{ color: 'var(--text-secondary)' }}>{d.label}</span>
+                      <span style={{ color: d.id === 'desktop' ? 'var(--accent-green)' : 'var(--text-tertiary)', maxWidth: 168, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {d.id === 'desktop' ? (props.localGatewayWarm ? '在线 · 主控端' : '待机') : '预留协同槽位'}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             </>
           )}
@@ -135,7 +210,7 @@ export function Inspector(props: InspectorProps) {
                   className="search-input"
                   value={skillQuery}
                   onChange={e => setSkillQuery(e.target.value)}
-                  placeholder={`筛选网关技能 (${props.nativeSkills.length})…`}
+                  placeholder={`搜索技能中文名或用途 (${props.nativeSkills.length})…`}
                 />
                 <button
                   className="btn-primary"
@@ -147,23 +222,24 @@ export function Inspector(props: InspectorProps) {
                 </button>
               </div>
               {props.nativeSkills.length > 0 ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 340, overflowY: 'auto' }}>
-                  {filteredNativeSkills.slice(0, 50).map(sk => (
-                    <div key={sk.name} className="perm-row" style={{ gap: 6 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 380, overflowY: 'auto' }}>
+                  {filteredNativeSkills.slice(0, 60).map(({ raw: sk, zh }) => (
+                    <div key={sk.name} className="perm-row skill-item-row" style={{ gap: 6 }}>
                       <button
                         style={{ minWidth: 0, flex: 1, textAlign: 'left' }}
                         onClick={() => props.onOpenSkillEditor(sk)}
-                        title="点击查看或编辑 SKILL.md"
+                        title={`${zh.titleZh} (${sk.name})\n${zh.summaryZh}\n点击查看或编辑底层 SKILL.md`}
                         type="button"
                       >
-                        <div style={{ fontWeight: 500, fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {sk.name}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                          <span style={{ fontWeight: 600, fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {zh.titleZh}
+                          </span>
+                          <span className="skill-cat-pill">{zh.categoryZh}</span>
                         </div>
-                        {sk.description && (
-                          <div style={{ fontSize: 11, color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {sk.description}
-                          </div>
-                        )}
+                        <div style={{ fontSize: 11, color: 'var(--text-tertiary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 1 }}>
+                          {zh.summaryZh}
+                        </div>
                       </button>
                       <button
                         className="icon-sq-btn"
@@ -178,7 +254,7 @@ export function Inspector(props: InspectorProps) {
                         className={`switch ${sk.enabled !== false ? 'on' : ''}`}
                         onClick={() => void props.onToggleNativeSkill(sk.name, sk.enabled === false)}
                         type="button"
-                        aria-label={sk.name}
+                        aria-label={zh.titleZh}
                       />
                     </div>
                   ))}
@@ -194,13 +270,110 @@ export function Inspector(props: InspectorProps) {
             </div>
           )}
 
+          {props.assistantTab === 'cron' && (
+            <div className="panel-card" style={{ gap: 8 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <strong style={{ fontSize: 12.5 }}>定时任务与巡检 ({props.cronJobs.length})</strong>
+                <button
+                  className="btn-primary"
+                  style={{ padding: '3px 9px', fontSize: 11 }}
+                  onClick={() => setShowNewCron(v => !v)}
+                  type="button"
+                >
+                  {showNewCron ? '收起' : '＋ 新建'}
+                </button>
+              </div>
+
+              {showNewCron && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: 9, borderRadius: 12, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
+                  <input
+                    className="field-input"
+                    value={cronName}
+                    onChange={e => setCronName(e.target.value)}
+                    placeholder="任务名称（如 每日复盘）"
+                  />
+                  <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
+                    {[
+                      ['每天 09:00', '0 9 * * *'],
+                      ['每天 21:00', '0 21 * * *'],
+                      ['工作日 09:00', '0 9 * * 1-5'],
+                      ['每小时', 'every 1h']
+                    ].map(([lbl, expr]) => (
+                      <button
+                        key={expr}
+                        className={`provider-tab ${cronSchedule === expr ? 'active' : ''}`}
+                        onClick={() => setCronSchedule(expr)}
+                        type="button"
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                  <input
+                    className="field-input"
+                    value={cronSchedule}
+                    onChange={e => setCronSchedule(e.target.value)}
+                    placeholder="频率（如 0 21 * * * 或 every 60m）"
+                  />
+                  <div style={{ fontSize: 11, color: 'var(--accent-blue)' }}>
+                    触发预览：{formatScheduleZh(cronSchedule)}
+                  </div>
+                  <textarea
+                    className="field-textarea"
+                    style={{ minHeight: 54 }}
+                    value={cronPrompt}
+                    onChange={e => setCronPrompt(e.target.value)}
+                    placeholder="到达时间后发给 Hermes 执行的指令…"
+                  />
+                  <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                    <button
+                      className="btn-primary"
+                      style={{ padding: '4px 12px', fontSize: 11.5 }}
+                      disabled={cronSaving || !cronName.trim() || !cronSchedule.trim() || !cronPrompt.trim()}
+                      onClick={() => void handleCreateCron()}
+                      type="button"
+                    >
+                      {cronSaving ? '创建中…' : '创建任务'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {props.cronJobs.length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--text-tertiary)', padding: '6px 0' }}>
+                  暂无定时任务，点右上角「＋ 新建」即可创建。
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 7, maxHeight: 340, overflowY: 'auto' }}>
+                  {props.cronJobs.map(job => {
+                    const paused = Boolean(job.paused || job.enabled === false)
+                    return (
+                      <div key={job.id} style={{ padding: '8px 10px', borderRadius: 11, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontWeight: 600, fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{job.name || job.id}</span>
+                          <span className="skill-cat-pill">{formatScheduleZh(job.schedule)}</span>
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-tertiary)' }}>
+                          <span>{paused ? '已暂停' : '运行中'}</span>
+                          <div style={{ display: 'flex', gap: 5 }}>
+                            <button className="btn-secondary" style={{ padding: '2px 8px', fontSize: 10.5 }} onClick={() => void props.onTriggerCronJob(job.id)} type="button">运行</button>
+                            <button className="btn-secondary" style={{ padding: '2px 8px', fontSize: 10.5 }} onClick={() => void props.onToggleCronJob(job.id, !paused)} type="button">{paused ? '恢复' : '暂停'}</button>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {props.assistantTab === 'permissions' && (
             <div className="panel-card">
               {[
-                ['localBridge', '云端会话本机桥接', '跨端对话时按需调用本机桌面文件与工具'],
                 ['webSearch', '免 Key 联网检索兜底', '直写网关 config.yaml (web.keyless_rescue)'],
-                ['crossMemory', '正常记忆自动同步', '非本地开发模式下自动写入云端 Hub'],
-                ['yoloMode', '本会话免审批 (YOLO)', '关闭时涉及本机命令/写文件均先弹窗确认']
+                ['yoloMode', '本会话免审批 (YOLO)', '关闭时涉及本机命令/写文件均先弹窗确认'],
+                ['crossMemory', '记忆自动同步准备', '正式版连接生产云端后自动同步正常记忆']
               ].map(([key, title, desc]) => (
                 <div key={key} className="perm-row">
                   <div><div style={{ fontWeight: 500 }}>{title}</div><div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{desc}</div></div>
@@ -213,8 +386,8 @@ export function Inspector(props: InspectorProps) {
       ) : (
         <>
           <button onClick={() => props.onChangeRightMode('assistant')} style={{ alignSelf: 'flex-start', fontSize: 12, color: 'var(--text-secondary)' }} type="button">← 返回助手面板</button>
-          <div className="wb-tabs">
-            {([['files', '资料库'], ['preview', '预览'], ['status', '调度']] as const).map(([id, label]) => (
+          <div className="wb-tabs wb-tabs-2">
+            {([['files', '资料库'], ['preview', '预览']] as const).map(([id, label]) => (
               <button key={id} className={`wb-tab ${props.workbenchTab === id ? 'active' : ''}`} onClick={() => props.onChangeWorkbenchTab(id)} type="button">{label}</button>
             ))}
           </div>
@@ -291,36 +464,6 @@ export function Inspector(props: InspectorProps) {
                 <div className="wb-md-preview">
                   <MarkdownBody content={props.activeDocContent || '（空文档，点击右上角「编辑」开始书写）'} />
                 </div>
-              )}
-            </div>
-          )}
-
-          {props.workbenchTab === 'status' && (
-            <div className="panel-card" style={{ gap: 8 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <strong style={{ fontSize: 12.5 }}>定时任务与心跳 ({props.cronJobs.length})</strong>
-                <button className="btn-secondary" style={{ padding: '3px 8px', fontSize: 11 }} onClick={props.onOpenCronModal} type="button">
-                  管理
-                </button>
-              </div>
-              {props.cronJobs.length === 0 ? (
-                <div style={{ fontSize: 12, color: 'var(--text-tertiary)' }}>暂无定时任务，可点击右上角「管理」新增。</div>
-              ) : (
-                props.cronJobs.slice(0, 8).map(job => {
-                  const paused = Boolean(job.paused || job.enabled === false)
-                  return (
-                    <div key={job.id} style={{ padding: '7px 9px', borderRadius: 10, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)', display: 'flex', flexDirection: 'column', gap: 5 }}>
-                      <div style={{ fontWeight: 600, fontSize: 12 }}>{job.name || job.id}</div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-tertiary)' }}>
-                        <span>{job.schedule || '定时'} · {paused ? '暂停' : '运行中'}</span>
-                        <div style={{ display: 'flex', gap: 5 }}>
-                          <button className="btn-secondary" style={{ padding: '2px 7px', fontSize: 10.5 }} onClick={() => void props.onTriggerCronJob(job.id)} type="button">运行</button>
-                          <button className="btn-secondary" style={{ padding: '2px 7px', fontSize: 10.5 }} onClick={() => void props.onToggleCronJob(job.id, !paused)} type="button">{paused ? '恢复' : '暂停'}</button>
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })
               )}
             </div>
           )}

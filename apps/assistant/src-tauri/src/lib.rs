@@ -392,6 +392,24 @@ fn save_projects(
 }
 
 #[tauri::command]
+async fn pick_folder(initial_dir: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut dialog = rfd::FileDialog::new().set_title("选择本地项目文件夹");
+        if let Some(dir) = initial_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let path = PathBuf::from(dir);
+            if path.is_dir() {
+                dialog = dialog.set_directory(path);
+            }
+        }
+        Ok(dialog
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string()))
+    })
+    .await
+    .map_err(|e| format!("打开文件夹选择器失败: {e}"))?
+}
+
+#[tauri::command]
 fn set_minimize_to_tray(
     tray_state: tauri::State<'_, TrayBehaviorState>,
     enabled: bool,
@@ -483,6 +501,7 @@ pub fn run() {
             save_pasted_attachment,
             list_projects,
             save_projects,
+            pick_folder,
             set_minimize_to_tray
         ])
         .run(tauri::generate_context!())

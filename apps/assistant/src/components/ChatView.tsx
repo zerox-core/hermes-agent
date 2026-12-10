@@ -1,7 +1,7 @@
-import { useState, type ClipboardEvent, type DragEvent } from 'react'
+import { useMemo, useState, type ClipboardEvent, type DragEvent } from 'react'
 
 import type { ReasoningEffort } from '../services/hermes-harness'
-import type { AssistantSession, CloudEnvMode, EndpointKind, LeaseSnapshot, ProjectItem, ThemeMode, ToolTraceItem } from '../types/assistant'
+import type { AssistantSession, ModelOption, ProjectItem, ThemeMode, ToolTraceItem } from '../types/assistant'
 import { MarkdownBody } from './MarkdownBody'
 
 export interface PendingAttachment {
@@ -29,24 +29,25 @@ interface ChatViewProps {
   session: AssistantSession | null
   sessions: AssistantSession[]
   theme: ThemeMode
-  endpoint: EndpointKind
-  draftEndpoint: EndpointKind
-  cloudEnvMode: CloudEnvMode
   draftProject: ProjectItem | null
   onClearDraftProject: () => void
-  lease: LeaseSnapshot
   isStreaming: boolean
+  models: ModelOption[]
+  modelsLoading: boolean
+  modelsError: string | null
+  globalModel: { provider: string; model: string }
   effectiveModel: { provider: string; model: string }
   isWindowModelOverride: boolean
   effectiveReasoning: ReasoningEffort
   isWindowReasoningOverride: boolean
-  onOpenModelPicker: () => void
+  onSelectModel: (choice: { provider: string; model: string }, scope: 'window' | 'global') => Promise<void>
+  onResetWindowModel: () => Promise<void>
+  onRefreshModels: () => Promise<void>
+  onReconnectGateway: () => Promise<void>
+  onOpenModelManager: () => void
   onSelectReasoning: (effort: ReasoningEffort, scope: 'window' | 'global') => Promise<void>
-  onOpenControlCenter: (tab?: 'gateway' | 'providers' | 'capabilities' | 'cron' | 'devices') => void
   onSavePastedAttachment: (filename: string, base64Data: string) => Promise<string>
   onSaveArchiveDoc: (name: string, content: string) => Promise<void>
-  onToggleDraftEndpoint: () => void
-  onTakeoverLease: () => void
   onSendMessage: (text: string) => Promise<void>
   onInterrupt: () => Promise<void>
   onOpenArtifact: () => void
@@ -100,7 +101,6 @@ function TokenHeatmap({ theme, sessions }: { theme: ThemeMode; sessions: Assista
 
   const today = new Date()
   today.setHours(0, 0, 0, 0)
-  // Align right-most column bottom to today's weekday
   const totalDays = cols * rows
   const startDate = new Date(today)
   startDate.setDate(today.getDate() - (totalDays - 1))
@@ -145,9 +145,31 @@ export function ChatView(props: ChatViewProps) {
   const [input, setInput] = useState('')
   const [attachments, setAttachments] = useState<PendingAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
+  const [modelPopoverOpen, setModelPopoverOpen] = useState(false)
+  const [modelScope, setModelScope] = useState<'window' | 'global'>('window')
+  const [modelQuery, setModelQuery] = useState('')
+  const [modelProvider, setModelProvider] = useState<string>('all')
   const [reasoningOpen, setReasoningOpen] = useState(false)
   const [reasoningScope, setReasoningScope] = useState<'window' | 'global'>('window')
-  const showReadOnlyBanner = props.endpoint === 'cloud' && props.lease.readOnly && (!props.session || props.session.id === 'main')
+
+  const modelProviders = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const m of props.models) {
+      counts.set(m.provider, (counts.get(m.provider) ?? 0) + 1)
+    }
+    return Array.from(counts.entries()).map(([slug, count]) => ({ slug, count }))
+  }, [props.models])
+
+  const filteredModels = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase()
+    return props.models.filter(m => {
+      if (modelProvider !== 'all' && m.provider !== modelProvider) return false
+      if (!q) return true
+      return m.model.toLowerCase().includes(q) || m.provider.toLowerCase().includes(q)
+    })
+  }, [props.models, modelProvider, modelQuery])
+
+  const activeModelTarget = modelScope === 'window' ? props.effectiveModel : props.globalModel
 
   const ingestFile = async (file: File) => {
     const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -226,15 +248,6 @@ export function ChatView(props: ChatViewProps) {
       {dragOver && (
         <div className="drop-overlay">松开鼠标即可将文件/图片投喂给 Hermes 处理或归档</div>
       )}
-      {showReadOnlyBanner && (
-        <div className="handover-banner">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="dot dot-amber" />
-            <span>另一端正在持有云端主会话，当前为只读视图</span>
-          </div>
-          <button className="btn-takeover" onClick={props.onTakeoverLease} type="button">一键接管</button>
-        </div>
-      )}
 
       <div className="chat-scroll">
         <div className="chat-inner">
@@ -243,7 +256,7 @@ export function ChatView(props: ChatViewProps) {
               <div className="horizons-hero">
                 <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--accent-clay)', marginBottom: 8 }}>HORIZONS · {props.theme === 'dark' ? '深空' : '林居'}</div>
                 <h1 style={{ fontSize: 22, fontWeight: 700, marginBottom: 8 }}>你好，今天想让 Hermes 帮你处理什么？</h1>
-                <p style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>日常沟通与长期陪伴推荐进左栏置顶的「主助手」，专题任务、资料整理或本机工作调度可在这里新开窗口。</p>
+                <p style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>日常沟通与长期陪伴推荐进左栏置顶的「主助手」，专题任务、资料整理或本机项目工作可在这里新开窗口。</p>
                 <div className="quick-prompts">
                   {['帮我汇总今天飞书和手机端的重点事项', '按昨晚的想法起草一份精简版方案大纲', '提醒我今晚 18:00 备份重要文件'].map(prompt => (
                     <button key={prompt} className="quick-chip" onClick={() => void handleSend(prompt)} type="button">{prompt}</button>
@@ -327,30 +340,12 @@ export function ChatView(props: ChatViewProps) {
 
       <div className="composer-wrap">
         <div className="composer-inner">
-          {!props.session && (
+          {!props.session && props.draftProject && (
             <div className="draft-route-bar">
-              {props.draftProject ? (
-                <>
-                  <span>📁 新会话已绑定项目：{props.draftProject.name}（{props.draftProject.path}）</span>
-                  <button className="draft-route-toggle" onClick={props.onClearDraftProject} type="button">
-                    取消绑定
-                  </button>
-                </>
-              ) : props.cloudEnvMode === 'local_only' ? (
-                <>
-                  <span>新会话直连本地 Hermes 网关（本地开发模式 · 不触碰生产云端）</span>
-                  <button className="draft-route-toggle" onClick={() => props.onOpenControlCenter('gateway')} type="button">
-                    环境设置
-                  </button>
-                </>
-              ) : (
-                <>
-                  <span>{props.draftEndpoint === 'cloud' ? '新会话发往云端（本机桥接可按需调用桌面文件）' : '新会话直连本地桌面网关（主工作台）'}</span>
-                  <button className="draft-route-toggle" onClick={props.onToggleDraftEndpoint} type="button">
-                    {props.draftEndpoint === 'cloud' ? '切为本地网关' : '切为云端会话'}
-                  </button>
-                </>
-              )}
+              <span>📁 新会话已绑定项目：{props.draftProject.name}（{props.draftProject.path}）</span>
+              <button className="draft-route-toggle" onClick={props.onClearDraftProject} type="button">
+                取消绑定
+              </button>
             </div>
           )}
           {attachments.length > 0 && (
@@ -373,27 +368,175 @@ export function ChatView(props: ChatViewProps) {
           )}
           <div className="composer-meta-row">
             <div className="composer-controls-left">
-              <button
-                className={`composer-model-pill ${props.isWindowModelOverride ? 'override' : ''}`}
-                onClick={props.onOpenModelPicker}
-                type="button"
-                title="点击为当前窗口配置专属模型或按需导入模型 ID"
-              >
-                <span className="composer-model-star">✦</span>
-                <span className="composer-model-name">{props.effectiveModel.model || '同步模型中…'}</span>
-                {props.effectiveModel.provider && (
-                  <span className="composer-model-provider">{props.effectiveModel.provider}</span>
+              <div style={{ position: 'relative' }}>
+                <button
+                  className={`composer-model-pill ${props.isWindowModelOverride ? 'override' : ''}`}
+                  onClick={() => {
+                    const next = !modelPopoverOpen
+                    setModelPopoverOpen(next)
+                    setReasoningOpen(false)
+                    if (next && props.models.length === 0 && !props.modelsLoading) {
+                      void props.onRefreshModels()
+                    }
+                  }}
+                  type="button"
+                  title="快速切换模型，或进入模型与提供商管理"
+                >
+                  <span className="composer-model-star">✦</span>
+                  <span className="composer-model-name">{props.effectiveModel.model || '同步模型中…'}</span>
+                  {props.effectiveModel.provider && (
+                    <span className="composer-model-provider">{props.effectiveModel.provider}</span>
+                  )}
+                  <span className={`composer-model-scope ${props.isWindowModelOverride ? 'override' : ''}`}>
+                    {props.isWindowModelOverride ? '本窗口' : '默认'}
+                  </span>
+                  <span className="composer-model-caret">▾</span>
+                </button>
+
+                {modelPopoverOpen && (
+                  <div className="model-quick-popover">
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 8 }}>
+                      <div className="model-scope-seg" style={{ flex: 1 }}>
+                        <button
+                          className={`model-scope-btn ${modelScope === 'window' ? 'active' : ''}`}
+                          style={{ flex: 1, padding: '4px 8px', fontSize: 11.5 }}
+                          onClick={() => setModelScope('window')}
+                          type="button"
+                        >
+                          仅本窗口
+                        </button>
+                        <button
+                          className={`model-scope-btn ${modelScope === 'global' ? 'active' : ''}`}
+                          style={{ flex: 1, padding: '4px 8px', fontSize: 11.5 }}
+                          onClick={() => setModelScope('global')}
+                          type="button"
+                        >
+                          全局默认
+                        </button>
+                      </div>
+                      {props.isWindowModelOverride && (
+                        <button
+                          className="btn-secondary"
+                          style={{ padding: '4px 8px', fontSize: 11 }}
+                          onClick={() => {
+                            void props.onResetWindowModel()
+                            setModelPopoverOpen(false)
+                          }}
+                          type="button"
+                        >
+                          恢复默认
+                        </button>
+                      )}
+                    </div>
+
+                    <input
+                      className="search-input"
+                      style={{ marginBottom: 6 }}
+                      value={modelQuery}
+                      onChange={e => setModelQuery(e.target.value)}
+                      placeholder="快速筛选模型…"
+                    />
+
+                    {modelProviders.length > 1 && (
+                      <div className="provider-tabs" style={{ marginBottom: 6 }}>
+                        <button
+                          className={`provider-tab ${modelProvider === 'all' ? 'active' : ''}`}
+                          onClick={() => setModelProvider('all')}
+                          type="button"
+                        >
+                          全部 <span className="provider-count">{props.models.length}</span>
+                        </button>
+                        {modelProviders.map(p => (
+                          <button
+                            key={p.slug}
+                            className={`provider-tab ${modelProvider === p.slug ? 'active' : ''}`}
+                            onClick={() => setModelProvider(p.slug)}
+                            type="button"
+                          >
+                            {p.slug} <span className="provider-count">{p.count}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="model-quick-list">
+                      {props.modelsLoading && props.models.length === 0 ? (
+                        <div style={{ padding: 14, textAlign: 'center', fontSize: 12, color: 'var(--text-secondary)' }}>
+                          正在拉取模型列表…
+                        </div>
+                      ) : props.modelsError && props.models.length === 0 ? (
+                        <div style={{ padding: 12, textAlign: 'center', fontSize: 12, color: 'var(--text-secondary)', display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'center' }}>
+                          <span>拉取失败：{props.modelsError}</span>
+                          <button className="btn-primary" style={{ padding: '4px 10px', fontSize: 11.5 }} onClick={() => void props.onReconnectGateway()} type="button">
+                            重连本地网关
+                          </button>
+                        </div>
+                      ) : filteredModels.length === 0 ? (
+                        <div style={{ padding: 12, textAlign: 'center', fontSize: 12, color: 'var(--text-tertiary)' }}>
+                          无匹配模型
+                        </div>
+                      ) : (
+                        filteredModels.map(m => {
+                          const key = `${m.provider}/${m.model}`
+                          const isSel = activeModelTarget.model === m.model && (!activeModelTarget.provider || activeModelTarget.provider === m.provider)
+                          const isGlob = props.globalModel.model === m.model && (!props.globalModel.provider || props.globalModel.provider === m.provider)
+                          return (
+                            <button
+                              key={key}
+                              className={`pop-item ${isSel ? 'active' : ''}`}
+                              style={{ padding: '6px 9px' }}
+                              onClick={() => {
+                                void props.onSelectModel({ provider: m.provider, model: m.model }, modelScope)
+                                setModelPopoverOpen(false)
+                              }}
+                              type="button"
+                            >
+                              <div style={{ minWidth: 0, flex: 1 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontWeight: 600, fontSize: 12.5 }}>
+                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.model}</span>
+                                  {isGlob && <span className="model-tag-pill">默认</span>}
+                                </div>
+                                <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>{m.provider}</div>
+                              </div>
+                              {isSel && <span style={{ color: 'var(--accent-blue)', fontWeight: 700 }}>✓</span>}
+                            </button>
+                          )
+                        })
+                      )}
+                    </div>
+
+                    <div className="model-quick-footer">
+                      <button
+                        className="btn-secondary"
+                        style={{ padding: '5px 10px', fontSize: 11.5 }}
+                        onClick={() => void props.onRefreshModels()}
+                        type="button"
+                      >
+                        刷新目录
+                      </button>
+                      <button
+                        className="btn-primary"
+                        style={{ flex: 1, padding: '5px 10px', fontSize: 11.5 }}
+                        onClick={() => {
+                          setModelPopoverOpen(false)
+                          props.onOpenModelManager()
+                        }}
+                        type="button"
+                      >
+                        ⚙ 管理模型与提供商
+                      </button>
+                    </div>
+                  </div>
                 )}
-                <span className={`composer-model-scope ${props.isWindowModelOverride ? 'override' : ''}`}>
-                  {props.isWindowModelOverride ? '本窗口' : '默认'}
-                </span>
-                <span className="composer-model-caret">▾</span>
-              </button>
+              </div>
 
               <div style={{ position: 'relative' }}>
                 <button
                   className={`composer-model-pill ${props.isWindowReasoningOverride ? 'override' : ''}`}
-                  onClick={() => setReasoningOpen(v => !v)}
+                  onClick={() => {
+                    setReasoningOpen(v => !v)
+                    setModelPopoverOpen(false)
+                  }}
                   type="button"
                   title="切换当前窗口或全局推理强度"
                 >
@@ -442,18 +585,6 @@ export function ChatView(props: ChatViewProps) {
                   </div>
                 )}
               </div>
-            </div>
-
-            <div className="composer-controls-right">
-              <button className="composer-quick-link" onClick={() => props.onOpenControlCenter('providers')} type="button">
-                模型管理
-              </button>
-              <button className="composer-quick-link" onClick={() => props.onOpenControlCenter('capabilities')} type="button">
-                能力中心
-              </button>
-              <button className="composer-quick-link" onClick={() => props.onOpenControlCenter('cron')} type="button">
-                定时任务
-              </button>
             </div>
           </div>
 

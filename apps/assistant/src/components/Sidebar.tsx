@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import type { AssistantSession, DeviceId, DeviceInfo, ProjectItem, TodayTask } from '../types/assistant'
 
 interface SidebarProps {
@@ -15,6 +17,7 @@ interface SidebarProps {
   onOpenCronSettings: () => void
   onJumpSession: (id: string) => void
   onDeleteSession: (id: string) => Promise<void>
+  onDeleteSessionGroup: (ids: string[], groupLabel: string) => Promise<void>
   onNewSession: () => void
   onCreateProject: () => void
   onEditProject: (project: ProjectItem) => void
@@ -30,6 +33,7 @@ function normPath(p?: string | null): string {
 }
 
 export function Sidebar(props: SidebarProps) {
+  const [confirmGroupDelete, setConfirmGroupDelete] = useState<string | null>(null)
   const doneCount = props.todayTasks.filter(t => t.done).length
   const totalCount = Math.max(props.todayTasks.length, 1)
   const dashOffset = props.todayTasks.length === 0 ? 131.95 : 131.95 * (1 - doneCount / totalCount)
@@ -222,12 +226,58 @@ export function Sidebar(props: SidebarProps) {
 
         {Array.from(unmanagedGrouped.entries()).map(([groupName, list]) => {
           const collapsed = Boolean(props.collapsedGroups[groupName])
+          const isConfirming = confirmGroupDelete === groupName
           return (
             <div key={groupName}>
-              <button className="group-header" onClick={() => props.onToggleGroup(groupName)} type="button">
-                <span>{collapsed ? '▸ ' : '▾ '}{groupName}</span>
-                <span className="group-count">{list.length}</span>
-              </button>
+              <div className="project-header-row">
+                <button
+                  className="group-header"
+                  style={{ flex: 1, minWidth: 0 }}
+                  onClick={() => props.onToggleGroup(groupName)}
+                  type="button"
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {collapsed ? '▸ ' : '▾ '}{groupName}
+                  </span>
+                  <span className="group-count">{list.length}</span>
+                </button>
+                <div className="project-actions" style={isConfirming ? { opacity: 1 } : undefined}>
+                  {isConfirming ? (
+                    <>
+                      <button
+                        className="project-act-btn danger"
+                        style={{ width: 'auto', padding: '0 6px', fontSize: 10.5, fontWeight: 600 }}
+                        title={`确认删除「${groupName}」下全部 ${list.length} 条会话`}
+                        onClick={() => {
+                          setConfirmGroupDelete(null)
+                          void props.onDeleteSessionGroup(list.map(s => s.id), groupName)
+                        }}
+                        type="button"
+                      >
+                        删 {list.length} 条
+                      </button>
+                      <button
+                        className="project-act-btn"
+                        style={{ width: 'auto', padding: '0 5px', fontSize: 10.5 }}
+                        onClick={() => setConfirmGroupDelete(null)}
+                        type="button"
+                      >
+                        取消
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      className="project-act-btn danger"
+                      title={`删除「${groupName}」下全部会话`}
+                      aria-label={`删除分组 ${groupName}`}
+                      onClick={() => setConfirmGroupDelete(groupName)}
+                      type="button"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              </div>
               {!collapsed && (
                 <div className="session-list">
                   {list.map(renderSessionRow)}

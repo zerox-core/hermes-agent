@@ -51,8 +51,50 @@ export interface CustomEndpointRecord {
   model: string
   api_mode?: string
   models?: string[]
+  discover_models?: boolean
   has_api_key?: boolean
+  api_key_preview?: string
+  is_current?: boolean
   is_default?: boolean
+  source?: string
+}
+
+export function extractProvidersFromConfig(cfg: Record<string, unknown>): CustomEndpointRecord[] {
+  const providers = cfg.providers
+  if (!providers || typeof providers !== 'object' || Array.isArray(providers)) return []
+  const modelCfg = (cfg.model && typeof cfg.model === 'object' ? cfg.model : {}) as Record<string, unknown>
+  const currentProvider = String(modelCfg.provider ?? '').trim().toLowerCase().replace(/^custom:/, '')
+  const out: CustomEndpointRecord[] = []
+
+  for (const [key, raw] of Object.entries(providers as Record<string, unknown>)) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
+    const entry = raw as Record<string, unknown>
+    const baseUrl = String(entry.base_url ?? entry.url ?? entry.api ?? '').trim()
+    if (!baseUrl) continue
+    const name = String(entry.name ?? key).trim() || key
+    let models: string[] = []
+    if (Array.isArray(entry.models)) {
+      models = entry.models.map(m => String(m ?? '').trim()).filter(Boolean)
+    } else if (entry.models && typeof entry.models === 'object') {
+      models = Object.keys(entry.models as Record<string, unknown>).filter(Boolean)
+    }
+    const primaryModel = String(entry.model ?? entry.default_model ?? models[0] ?? '').trim()
+    const isCurrent = currentProvider === key.toLowerCase() || currentProvider === name.toLowerCase()
+    out.push({
+      id: key,
+      name,
+      base_url: baseUrl,
+      model: primaryModel,
+      api_mode: typeof entry.api_mode === 'string' ? entry.api_mode : '',
+      models,
+      discover_models: entry.discover_models !== false,
+      has_api_key: Boolean(entry.api_key || entry.key_env),
+      is_current: isCurrent,
+      is_default: isCurrent,
+      source: 'providers'
+    })
+  }
+  return out
 }
 
 export interface CustomEndpointPayload {
@@ -226,7 +268,57 @@ export class HermesHarnessClient {
   }
 
   async deleteSession(sessionId: string): Promise<void> {
-    await this.httpRequest('DELETE', `/api/sessions/${encodeURIComponent(sessionId)}`)
+    const enc = encodeURIComponent(sessionId)
+    const requestId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+
+    let expectedRevision: number | null = null
+    let expectedGeneration: number | null = null
+    let snapshotRouteMissing = false
+
+    try {
+      const snap = await this.httpRequest<{
+        exists?: boolean
+        runtime_revision?: number
+        runtime_generation?: number
+      }>('GET', `/api/sessions/${enc}/mutation-snapshot`)
+      if (snap && snap.exists === false) return
+      if (typeof snap?.runtime_revision === 'number') expectedRevision = snap.runtime_revision
+      if (typeof snap?.runtime_generation === 'number') expectedGeneration = snap.runtime_generation
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (msg.includes('No such API endpoint')) {
+        snapshotRouteMissing = true
+      } else {
+        throw err
+      }
+    }
+
+    if (snapshotRouteMissing) {
+      await this.httpRequest('DELETE', `/api/sessions/${enc}`)
+      return
+    }
+
+    const params = new URLSearchParams()
+    params.set('request_id', requestId)
+    if (expectedRevision !== null) params.set('expected_revision', String(expectedRevision))
+    if (expectedGeneration !== null) params.set('expected_generation', String(expectedGeneration))
+    await this.httpRequest('DELETE', `/api/sessions/${enc}?${params.toString()}`)
+  }
+
+  async bulkDeleteSessions(sessionIds: string[]): Promise<{ deleted: number; skipped_active?: string[] }> {
+    if (sessionIds.length === 0) return { deleted: 0 }
+    const res = await this.httpRequest<{ ok?: boolean; deleted?: number; skipped_active?: string[] }>(
+      'POST',
+      '/api/sessions/bulk-delete',
+      { ids: sessionIds }
+    )
+    return {
+      deleted: typeof res?.deleted === 'number' ? res.deleted : sessionIds.length,
+      skipped_active: Array.isArray(res?.skipped_active) ? res.skipped_active : undefined
+    }
   }
 
   async getModelInfo(): Promise<NativeModelInfo> {
@@ -416,12 +508,19 @@ export class HermesHarnessClient {
       'GET',
       '/api/providers/custom-endpoints'
     )
-    if (Array.isArray(res)) return res
-    return Array.isArray(res?.endpoints) ? res.endpoints : []
+    const rows = Array.isArray(res) ? res : Array.isArray(res?.endpoints) ? res.endpoints : []
+    return rows.map(row => ({
+      ...row,
+      is_default: Boolean(row.is_default ?? row.is_current)
+    }))
   }
 
   async upsertCustomEndpoint(payload: CustomEndpointPayload): Promise<void> {
     await this.httpRequest('POST', '/api/providers/custom-endpoints', payload)
+  }
+
+  async activateCustomEndpoint(endpointId: string): Promise<void> {
+    await this.httpRequest('POST', `/api/providers/custom-endpoints/${encodeURIComponent(endpointId)}/activate`)
   }
 
   async deleteCustomEndpoint(endpointId: string): Promise<void> {
@@ -530,6 +629,10 @@ export class HermesHarnessClient {
 
   async saveProjects(projects: ProjectItem[]): Promise<ProjectItem[]> {
     return invokeNative<ProjectItem[]>('save_projects', { projects })
+  }
+
+  async pickFolder(initialDir?: string | null): Promise<string | null> {
+    return invokeNative<string | null>('pick_folder', { initialDir: initialDir ?? null })
   }
 
   async resumeSession(sessionId: string): Promise<string> {

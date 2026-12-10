@@ -4,8 +4,8 @@ export type CloudEnvMode = 'local_only' | 'sandbox' | 'production'
 export type SessionStatus = 'running' | 'waiting' | 'idle' | 'paused' | 'suspended'
 export type ChannelTag = '跨端' | '桌面' | '网页' | '飞书' | 'Android' | '本地'
 export type RightPanelMode = 'assistant' | 'workbench'
-export type AssistantTab = 'identity' | 'skills' | 'permissions'
-export type WorkbenchTab = 'files' | 'preview' | 'status'
+export type AssistantTab = 'identity' | 'skills' | 'cron' | 'permissions'
+export type WorkbenchTab = 'files' | 'preview'
 export type DeviceId = 'desktop' | 'web' | 'feishu' | 'android'
 
 export interface ProjectItem {
