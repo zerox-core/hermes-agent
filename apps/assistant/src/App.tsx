@@ -118,6 +118,7 @@ export function App() {
       <div className="main-stage">
         <TopBar
           localGatewayWarm={store.localGatewayWarm}
+          cloudEnvMode={store.cloudEnvMode}
           theme={store.theme}
           sidebarOpen={store.sidebarOpen}
           activeTasks={activeTasks}
@@ -126,6 +127,7 @@ export function App() {
           onToggleMobileSidebar={() => setMobileSidebarOpen(v => !v)}
           onOpenCommand={() => setModal('command')}
           onOpenSettings={() => openControlCenter('providers')}
+          onOpenConnectionSettings={() => openControlCenter('advanced')}
           onReconnectGateway={store.reconnectLocalGateway}
           onJumpSession={id => { store.selectSession(id); setMobileSidebarOpen(false) }}
           onApproveTask={store.approveTask}
@@ -193,6 +195,17 @@ export function App() {
             onSteerQueued={id => {
               if (store.activeSession) void store.steerQueuedMessage(store.activeSession.id, id)
             }}
+            activeEndpoint={store.activeEndpoint}
+            isProjectBoundSession={store.isProjectBoundSession}
+            cloudEnvMode={store.cloudEnvMode}
+            autoLocalRoute={store.autoLocalRoute}
+            localBridgeEnabled={store.localBridgeEnabled}
+            lease={store.lease}
+            onSwitchEndpoint={store.switchEndpointIntent}
+            onToggleAutoLocalRoute={store.toggleAutoLocalRoute}
+            onToggleLocalBridge={() => void store.togglePermission('localBridge')}
+            onOpenConnectionSettings={() => openControlCenter('advanced')}
+            onTakeoverLease={store.takeoverCloudLease}
             models={store.models}
             modelsLoading={store.modelsLoading}
             modelsError={store.modelsError}
@@ -261,6 +274,8 @@ export function App() {
           assistantTab={store.assistantTab}
           workbenchTab={store.workbenchTab}
           localGatewayWarm={store.localGatewayWarm}
+          cloudEnvMode={store.cloudEnvMode}
+          localBridgeEnabled={store.localBridgeEnabled}
           activeModelLabel={store.effectiveModel.model}
           persona={store.persona}
           memoryCount={totalMemoryCount}
@@ -312,6 +327,16 @@ export function App() {
         projectCloudMemoryEnabled={store.currentProjectCloudMemoryEnabled}
         onToggleProjectCloudMemory={store.toggleProjectCloudMemoryRecall}
         gatewayConfig={store.gatewayConfig}
+        cloudEnvMode={store.cloudEnvMode}
+        sandboxHub={store.sandboxHub}
+        hubConfig={store.hubConfig}
+        autoLocalRoute={store.autoLocalRoute}
+        localBridgeEnabled={store.localBridgeEnabled}
+        onSelectCloudEnvMode={store.setCloudEnvMode}
+        onSaveSandboxHub={store.saveSandboxHub}
+        onSaveHubConnection={store.saveHubConnection}
+        onToggleAutoLocalRoute={store.toggleAutoLocalRoute}
+        onToggleLocalBridge={() => void store.togglePermission('localBridge')}
         gatewayStatus={store.gatewayStatus}
         messagingPlatforms={store.messagingPlatforms}
         mcpServers={store.mcpServers}

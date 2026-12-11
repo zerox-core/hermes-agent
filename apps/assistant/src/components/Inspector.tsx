@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import type { ArchiveDocEntry, NativeCronJob, NativeSkillItem } from '../services/hermes-harness'
-import type { AssistantTab, DeviceInfo, PersonaConfig, RightPanelMode, WorkbenchTab } from '../types/assistant'
+import type { AssistantTab, CloudEnvMode, DeviceInfo, PersonaConfig, RightPanelMode, WorkbenchTab } from '../types/assistant'
 import { formatScheduleZh, localizeSkill } from '../utils/skill-l10n'
 import { IconClock, IconClose, IconFile, IconLock, IconShield, IconSparkle, IconUnlock, IconUser } from './Icons'
 import { MarkdownBody } from './MarkdownBody'
@@ -11,6 +11,8 @@ interface InspectorProps {
   assistantTab: AssistantTab
   workbenchTab: WorkbenchTab
   localGatewayWarm: boolean
+  cloudEnvMode: CloudEnvMode
+  localBridgeEnabled: boolean
   activeModelLabel: string
   persona: PersonaConfig
   memoryCount: number
@@ -182,7 +184,9 @@ export function Inspector(props: InspectorProps) {
               <div className="kv-card">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <strong style={{ fontSize: 12.5 }}>设备与常驻</strong>
-                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>开发隔离模式</span>
+                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                    {props.cloudEnvMode === 'local_only' ? '开发隔离模式' : props.cloudEnvMode === 'sandbox' ? '测试沙盒' : '生产模式'}
+                  </span>
                 </div>
                 <div className="perm-row">
                   <div>
@@ -196,7 +200,13 @@ export function Inspector(props: InspectorProps) {
                     <div key={d.id} className="kv-row" style={{ fontSize: 11.5 }}>
                       <span style={{ color: 'var(--text-secondary)' }}>{d.label}</span>
                       <span style={{ color: d.id === 'desktop' ? 'var(--accent-green)' : 'var(--text-tertiary)', maxWidth: 168, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {d.id === 'desktop' ? (props.localGatewayWarm ? '在线 · 主控端' : '待机') : '预留协同槽位'}
+                        {d.id === 'desktop'
+                          ? props.localGatewayWarm
+                            ? props.localBridgeEnabled && props.cloudEnvMode !== 'local_only'
+                              ? '在线 · 已桥接云端'
+                              : '在线 · 本机主控'
+                            : '待机'
+                          : '预留协同槽位'}
                       </span>
                     </div>
                   ))}
@@ -373,9 +383,10 @@ export function Inspector(props: InspectorProps) {
           {props.assistantTab === 'permissions' && (
             <div className="panel-card">
               {[
+                ['localBridge', '允许云端调度本机 (Local Bridge)', '桌面端在线时作为执行节点，响应飞书/手机的本机指令'],
                 ['webSearch', '免 Key 联网检索兜底', '直写网关 config.yaml (web.keyless_rescue)'],
                 ['yoloMode', '本会话免审批 (YOLO)', '关闭时涉及本机命令/写文件均先弹窗确认'],
-                ['crossMemory', '记忆自动同步准备', '正式版连接生产云端后自动同步正常记忆']
+                ['crossMemory', '记忆自动同步准备', '正式版连接云端后自动同步正常记忆']
               ].map(([key, title, desc]) => (
                 <div key={key} className="perm-row">
                   <div><div style={{ fontWeight: 500 }}>{title}</div><div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{desc}</div></div>

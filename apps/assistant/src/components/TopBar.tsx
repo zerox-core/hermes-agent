@@ -1,9 +1,10 @@
 import { useState } from 'react'
 
-import type { AssistantSession, ThemeMode } from '../types/assistant'
+import type { AssistantSession, CloudEnvMode, ThemeMode } from '../types/assistant'
 
 interface TopBarProps {
   localGatewayWarm: boolean
+  cloudEnvMode: CloudEnvMode
   theme: ThemeMode
   sidebarOpen: boolean
   activeTasks: AssistantSession[]
@@ -12,6 +13,7 @@ interface TopBarProps {
   onToggleMobileSidebar: () => void
   onOpenCommand: () => void
   onOpenSettings: () => void
+  onOpenConnectionSettings: () => void
   onReconnectGateway: () => Promise<void>
   onJumpSession: (id: string) => void
   onApproveTask: (id: string) => void
@@ -20,6 +22,18 @@ interface TopBarProps {
 
 export function TopBar(props: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<'task' | null>(null)
+  const envLabel =
+    props.cloudEnvMode === 'local_only'
+      ? props.localGatewayWarm
+        ? '开发隔离 · 本地在线'
+        : '本地待机 · 点击重连'
+      : props.cloudEnvMode === 'sandbox'
+        ? props.localGatewayWarm
+          ? '测试沙盒 · 双端就绪'
+          : '测试沙盒 · 本地待机'
+        : props.localGatewayWarm
+          ? '生产模式 · 双端就绪'
+          : '生产模式 · 本地待机'
 
   return (
     <header className="topbar">
@@ -39,16 +53,16 @@ export function TopBar(props: TopBarProps) {
         </button>
 
         <button
-          className="pill-btn"
+          className={`pill-btn ${props.cloudEnvMode === 'sandbox' ? 'env-pill sandbox' : ''}`}
           onClick={() => {
-            if (props.localGatewayWarm) props.onOpenSettings()
+            if (props.localGatewayWarm) props.onOpenConnectionSettings()
             else void props.onReconnectGateway()
           }}
-          title="开发隔离版默认仅连本地，不写入生产云端；点击打开模型与能力配置"
+          title="点击配置本地网关与云端 Hub 双端连接"
           type="button"
         >
           <span className={`dot ${props.localGatewayWarm ? 'dot-green' : 'dot-amber'}`} />
-          <span>{props.localGatewayWarm ? '开发隔离 · 本地在线' : '本地待机 · 点击重连'}</span>
+          <span>{envLabel}</span>
         </button>
       </div>
 

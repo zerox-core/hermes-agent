@@ -241,7 +241,9 @@ export function Sidebar(props: SidebarProps) {
           <div className="session-title">主助手 · 随时问</div>
           <div className="session-sub">日常陪伴与跨端记忆入口</div>
         </span>
-        <span className="channel-pill main">跨端</span>
+        <span className="channel-pill main">
+          {props.sessions.find(s => s.id === 'main')?.endpoint === 'cloud' ? '跨端 · 云' : '本地'}
+        </span>
       </button>
 
       <div className="search-box">

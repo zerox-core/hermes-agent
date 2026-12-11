@@ -100,6 +100,29 @@ const PROJECT_CLOUD_MEM_KEY = 'hermes_assistant_project_cloud_mem_v1'
 const CLOUD_ENV_MODE_KEY = 'hermes_assistant_cloud_env_mode_v1'
 const SANDBOX_HUB_KEY = 'hermes_assistant_sandbox_hub_v1'
 const PROJECTS_PREVIEW_KEY = 'hermes_assistant_projects_preview_v1'
+const AUTO_LOCAL_ROUTE_KEY = 'hermes_assistant_auto_local_route_v1'
+
+function loadAutoLocalRoute(): boolean {
+  try {
+    const raw = window.localStorage.getItem(AUTO_LOCAL_ROUTE_KEY)
+    if (raw === '0' || raw === 'false') return false
+  } catch {
+    // ignore
+  }
+  return true
+}
+
+function detectLocalIntent(text: string): { matched: boolean; reason?: string } {
+  const s = text.trim()
+  if (!s) return { matched: false }
+  if (/[a-zA-Z]:\\/.test(s)) return { matched: true, reason: '包含本机磁盘路径' }
+  if (s.includes('[已附带文件:')) return { matched: true, reason: '包含本机附件' }
+  if (/\b(127\.0\.0\.1|localhost|hermes_home)\b/i.test(s)) return { matched: true, reason: '涉及本机服务/目录' }
+  if (/(本机|本地文件|本地目录|本地路径|本地环境|本地日志|本地进程|本地端口|本地项目|本地仓库|电脑上|桌面文件|[cdefCDEF]盘|查进程|看进程|查端口|看端口|打开文件夹|本机网关)/.test(s)) {
+    return { matched: true, reason: '涉及本机文件或系统查询' }
+  }
+  return { matched: false }
+}
 
 function loadCloudEnvMode(): CloudEnvMode {
   try {
@@ -251,6 +274,7 @@ export function useAssistantStore() {
   const [cloudEnvMode, setCloudEnvModeState] = useState<CloudEnvMode>(() => loadCloudEnvMode())
   const [sandboxHub, setSandboxHubState] = useState<{ baseUrl: string; namespace: string }>(() => loadSandboxHub())
   const [localBridgeEnabled, setLocalBridgeEnabled] = useState(true)
+  const [autoLocalRoute, setAutoLocalRouteState] = useState<boolean>(() => loadAutoLocalRoute())
   const [rightMode, setRightMode] = useState<RightPanelMode>('assistant')
   const [assistantTab, setAssistantTab] = useState<AssistantTab>('identity')
   const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>('files')
@@ -770,7 +794,32 @@ export function useAssistantStore() {
     void harness.listLocalMemories(slug).then(setLocalMemories).catch(() => undefined)
   }, [activeSession])
 
-  const activeEndpoint: EndpointKind = activeSession ? activeSession.endpoint : draftEndpoint
+  const isProjectBoundSession = useMemo(() => {
+    if (!activeSession) return draftProjectId !== null
+    if (activeSession.pinned || activeSession.id === 'main') return false
+    if (activeSession.cwd && activeSession.cwd.trim()) return true
+    const grp = activeSession.group.toLowerCase()
+    return projects.some(p => !p.archived && p.name.toLowerCase() === grp)
+  }, [activeSession, draftProjectId, projects])
+
+  const activeEndpoint: EndpointKind = isProjectBoundSession
+    ? 'local'
+    : activeSession
+      ? activeSession.endpoint
+      : draftEndpoint
+
+  const toggleAutoLocalRoute = useCallback(() => {
+    setAutoLocalRouteState(prev => {
+      const next = !prev
+      try {
+        window.localStorage.setItem(AUTO_LOCAL_ROUTE_KEY, next ? '1' : '0')
+      } catch {
+        // ignore
+      }
+      notify(next ? '已开启：云端模式下检测到本机需求将自动切回本机执行' : '已关闭：云端模式不再自动切回本机')
+      return next
+    })
+  }, [notify])
 
   const currentWindowOverride: ModelSelection | null = activeSessionId
     ? sessionModelOverrides[activeSessionId] ?? null
@@ -817,17 +866,38 @@ export function useAssistantStore() {
 
   const switchEndpointIntent = useCallback(
     (target: EndpointKind) => {
+      if (isProjectBoundSession && target === 'cloud') {
+        notify('项目工作区已绑定本机目录，固定本地执行（云端记忆可在右侧记忆面板联动）')
+        return
+      }
       if (!activeSession) {
         setDraftEndpoint(target)
-        notify(target === 'local' ? '新会话已切为原生本地 Hermes' : '新会话已切为云端 Hub')
+        notify(
+          target === 'local'
+            ? '执行环境已切为本机网关'
+            : cloudEnvMode === 'local_only'
+              ? '已切为云端视图（开发隔离中：纯云端不会碰生产，本机需求将自动切回本机）'
+              : '执行环境已切为云端 Hub'
+        )
+        return
+      }
+      if (activeSession.id === 'main' || activeSession.pinned) {
+        setSessions(prev => prev.map(s => (s.id === activeSession.id ? { ...s, endpoint: target } : s)))
+        notify(
+          target === 'local'
+            ? '主助手已切回本机网关'
+            : cloudEnvMode === 'local_only'
+              ? '主助手已切为云端视图（开发隔离中：本机需求将自动切回本机执行）'
+              : '主助手已切为云端 Hub（与飞书 / Android / Web 同步）'
+        )
         return
       }
       if (activeSession.endpoint === target) return
       setActiveSessionId(null)
       setDraftEndpoint(target)
-      notify(target === 'local' ? '已开启本地 Hermes 新会话' : '已开启云端 Hub 新会话')
+      notify(target === 'local' ? '已开启本机网关新会话' : '已开启云端 Hub 新会话')
     },
-    [activeSession, notify]
+    [activeSession, cloudEnvMode, isProjectBoundSession, notify]
   )
 
   const sendDirectToSession = useCallback(
@@ -882,8 +952,19 @@ export function useAssistantStore() {
       const content = rawText.trim()
       if (!content) return
 
+      // Smart local-intent auto-route: when user is in Cloud mode but asks a local-PC task
+      // (disk path, local file/process/port query, or local attachment), seamlessly route to local gateway.
+      let effectiveSendEndpoint: EndpointKind = activeEndpoint
+      if (effectiveSendEndpoint === 'cloud' && autoLocalRoute && harness.isAvailable()) {
+        const localHint = detectLocalIntent(content)
+        if (localHint.matched) {
+          effectiveSendEndpoint = 'local'
+          notify(`检测到本机需求（${localHint.reason}），已自动切至本机网关执行`)
+        }
+      }
+
       // Native Hermes Harness live path (Tauri desktop)
-      if (harness.isAvailable() && activeEndpoint === 'local') {
+      if (harness.isAvailable() && effectiveSendEndpoint === 'local') {
         // When the active session is currently streaming, honor Queue vs Steer mode
         if (activeSession && streamingSessionId === activeSession.id) {
           if (mode === 'queue') {
@@ -1108,7 +1189,7 @@ export function useAssistantStore() {
         )
       }
     },
-    [activeSession, activeEndpoint, cloudEnvMode, draftModelOverride, draftProjectId, draftReasoningOverride, lease, notify, projects, sessionModelOverrides, sessionReasoningOverrides, streamingSessionId]
+    [activeSession, activeEndpoint, autoLocalRoute, cloudEnvMode, draftModelOverride, draftProjectId, draftReasoningOverride, lease, notify, projects, sendDirectToSession, sessionModelOverrides, sessionReasoningOverrides, streamingSessionId]
   )
 
   const removeQueuedMessage = useCallback((sessionId: string, itemId: string) => {
@@ -2486,6 +2567,9 @@ export function useAssistantStore() {
     saveSandboxHub,
     localBridgeEnabled,
     setLocalBridgeEnabled,
+    autoLocalRoute,
+    toggleAutoLocalRoute,
+    isProjectBoundSession,
     reconnectLocalGateway,
     gatewayConfig,
     saveLocalGatewayConfig,

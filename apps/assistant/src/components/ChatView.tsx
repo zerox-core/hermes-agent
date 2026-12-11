@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent } from 'react'
 
 import type { ReasoningEffort } from '../services/hermes-harness'
-import type { AssistantSession, MessageStatusBubble, ModelOption, ProjectItem, QueuedMessageItem, ThemeMode, ToolTraceItem } from '../types/assistant'
-import { IconBranch, IconCheck, IconCopy, IconEdit, IconFile, IconFolder, IconImage, IconPaperclip, IconQueue, IconRefresh, IconSliders, IconSparkle, IconZap } from './Icons'
+import type { AssistantSession, CloudEnvMode, EndpointKind, LeaseSnapshot, MessageStatusBubble, ModelOption, ProjectItem, QueuedMessageItem, ThemeMode, ToolTraceItem } from '../types/assistant'
+import { IconBranch, IconCheck, IconCloud, IconCopy, IconEdit, IconFile, IconFolder, IconImage, IconMonitor, IconPaperclip, IconQueue, IconRefresh, IconSliders, IconSparkle, IconZap } from './Icons'
 import { MarkdownBody } from './MarkdownBody'
 
 export interface PendingAttachment {
@@ -36,6 +36,17 @@ interface ChatViewProps {
   queuedItems: QueuedMessageItem[]
   onRemoveQueued: (id: string) => void
   onSteerQueued: (id: string) => void
+  activeEndpoint: EndpointKind
+  isProjectBoundSession: boolean
+  cloudEnvMode: CloudEnvMode
+  autoLocalRoute: boolean
+  localBridgeEnabled: boolean
+  lease: LeaseSnapshot
+  onSwitchEndpoint: (target: EndpointKind) => void
+  onToggleAutoLocalRoute: () => void
+  onToggleLocalBridge: () => void
+  onOpenConnectionSettings: () => void
+  onTakeoverLease: () => Promise<void>
   models: ModelOption[]
   modelsLoading: boolean
   modelsError: string | null
@@ -192,6 +203,7 @@ export function ChatView(props: ChatViewProps) {
   const [modelProvider, setModelProvider] = useState<string>('all')
   const [reasoningOpen, setReasoningOpen] = useState(false)
   const [reasoningScope, setReasoningScope] = useState<'window' | 'global'>('window')
+  const [envPopoverOpen, setEnvPopoverOpen] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [editingMsgId, setEditingMsgId] = useState<string | null>(null)
   const [editingDraft, setEditingDraft] = useState('')
@@ -311,6 +323,15 @@ export function ChatView(props: ChatViewProps) {
     >
       {dragOver && (
         <div className="drop-overlay">松开鼠标即可将文件/图片投喂给 Hermes 处理或归档</div>
+      )}
+
+      {props.activeEndpoint === 'cloud' && props.lease.readOnly && !props.lease.heldByMe && (
+        <div className="handover-banner">
+          <span>当前云端主助手正由其他端持有主控租约，桌面端处于只读同步态</span>
+          <button className="btn-takeover" onClick={() => void props.onTakeoverLease()} type="button">
+            接管到桌面
+          </button>
+        </div>
       )}
 
       {props.session && (
@@ -617,6 +638,7 @@ export function ChatView(props: ChatViewProps) {
                     const next = !modelPopoverOpen
                     setModelPopoverOpen(next)
                     setReasoningOpen(false)
+                    setEnvPopoverOpen(false)
                     if (next && props.models.length === 0 && !props.modelsLoading) {
                       void props.onRefreshModels()
                     }
@@ -779,6 +801,7 @@ export function ChatView(props: ChatViewProps) {
                   onClick={() => {
                     setReasoningOpen(v => !v)
                     setModelPopoverOpen(false)
+                    setEnvPopoverOpen(false)
                   }}
                   type="button"
                   title="切换当前窗口或全局推理强度"
@@ -826,6 +849,137 @@ export function ChatView(props: ChatViewProps) {
                       </button>
                     ))}
                   </div>
+                )}
+              </div>
+
+              <div style={{ position: 'relative' }}>
+                {props.isProjectBoundSession ? (
+                  <button
+                    className="composer-model-pill env-pill-locked"
+                    onClick={() => {
+                      setEnvPopoverOpen(false)
+                      props.onSwitchEndpoint('cloud')
+                    }}
+                    type="button"
+                    title="项目工作区已绑定本机磁盘目录，固定本机执行；云端记忆召回可在右侧「记忆」面板单独开关"
+                  >
+                    <IconFolder size={12} />
+                    <span className="composer-model-name">本机目录</span>
+                    <span className="composer-model-scope">仅本地</span>
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      className={`composer-model-pill ${props.activeEndpoint === 'cloud' ? 'env-pill-cloud' : ''}`}
+                      onClick={() => {
+                        setEnvPopoverOpen(v => !v)
+                        setModelPopoverOpen(false)
+                        setReasoningOpen(false)
+                      }}
+                      type="button"
+                      title="切换本机网关 / 云端 Hub 执行环境与智能本地路由"
+                    >
+                      {props.activeEndpoint === 'cloud' ? <IconCloud size={13} /> : <IconMonitor size={13} />}
+                      <span className="composer-model-name">
+                        {props.activeEndpoint === 'cloud' ? '云端 Hub' : '本地网关'}
+                      </span>
+                      {props.activeEndpoint === 'cloud' && (
+                        <span className={`composer-model-scope ${props.cloudEnvMode === 'local_only' ? 'override' : ''}`}>
+                          {props.cloudEnvMode === 'local_only' ? '隔离' : props.cloudEnvMode === 'sandbox' ? '沙盒' : '生产'}
+                        </span>
+                      )}
+                      <span className="composer-model-caret">▾</span>
+                    </button>
+
+                    {envPopoverOpen && (
+                      <div className="env-popover">
+                        <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-secondary)', padding: '2px 4px 6px' }}>
+                          执行环境（主助手 / 自由会话）
+                        </div>
+                        <button
+                          className={`pop-item ${props.activeEndpoint === 'local' ? 'active' : ''}`}
+                          onClick={() => {
+                            props.onSwitchEndpoint('local')
+                            setEnvPopoverOpen(false)
+                          }}
+                          type="button"
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                            <IconMonitor size={14} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 600 }}>本地网关</div>
+                              <div style={{ fontSize: 11, color: 'var(--text-tertiary)', fontWeight: 400 }}>直连本机 · 全量本地工具与 MCP</div>
+                            </div>
+                          </div>
+                          {props.activeEndpoint === 'local' && <span>✓</span>}
+                        </button>
+                        <button
+                          className={`pop-item ${props.activeEndpoint === 'cloud' ? 'active' : ''}`}
+                          onClick={() => {
+                            props.onSwitchEndpoint('cloud')
+                            setEnvPopoverOpen(false)
+                          }}
+                          type="button"
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                            <IconCloud size={14} />
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontWeight: 600 }}>
+                                云端 Hub
+                                <span className="model-tag-pill" style={{ marginLeft: 6 }}>
+                                  {props.cloudEnvMode === 'local_only' ? '开发隔离' : props.cloudEnvMode === 'sandbox' ? '测试沙盒' : '生产'}
+                                </span>
+                              </div>
+                              <div style={{ fontSize: 11, color: 'var(--text-tertiary)', fontWeight: 400 }}>与飞书 / Android / Web 同步主助手</div>
+                            </div>
+                          </div>
+                          {props.activeEndpoint === 'cloud' && <span>✓</span>}
+                        </button>
+
+                        <div className="context-menu-sep" style={{ margin: '6px 2px' }} />
+
+                        <div className="perm-row" style={{ padding: '4px 6px' }}>
+                          <div>
+                            <div style={{ fontWeight: 500, fontSize: 12 }}>本地需求自动切回本机</div>
+                            <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>云端下识别到盘符/本地文件/进程时自动走本机</div>
+                          </div>
+                          <button
+                            className={`switch ${props.autoLocalRoute ? 'on' : ''}`}
+                            onClick={props.onToggleAutoLocalRoute}
+                            type="button"
+                            aria-label="本地需求自动切回本机"
+                          />
+                        </div>
+
+                        <div className="perm-row" style={{ padding: '4px 6px' }}>
+                          <div>
+                            <div style={{ fontWeight: 500, fontSize: 12 }}>允许云端调度本机</div>
+                            <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>Local Bridge · 飞书/手机可遥控本机干活</div>
+                          </div>
+                          <button
+                            className={`switch ${props.localBridgeEnabled ? 'on' : ''}`}
+                            onClick={props.onToggleLocalBridge}
+                            type="button"
+                            aria-label="允许云端调度本机"
+                          />
+                        </div>
+
+                        <div className="model-quick-footer" style={{ marginTop: 6 }}>
+                          <button
+                            className="btn-secondary"
+                            style={{ width: '100%', padding: '5px 10px', fontSize: 11.5 }}
+                            onClick={() => {
+                              setEnvPopoverOpen(false)
+                              props.onOpenConnectionSettings()
+                            }}
+                            type="button"
+                          >
+                            配置双端与云端 Hub 连接…
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>

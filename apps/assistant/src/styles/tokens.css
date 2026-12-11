@@ -895,6 +895,54 @@ select.field-input option { background-color: var(--bg-card); color: var(--text-
   color: #ff6961;
 }
 
+.env-pill-cloud {
+  border-color: rgba(20, 126, 251, 0.42);
+  background: var(--accent-blue-soft);
+}
+.env-pill-locked {
+  opacity: 0.85;
+  color: var(--text-secondary);
+}
+.env-popover {
+  position: absolute;
+  bottom: 38px;
+  left: 0;
+  width: 312px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 16px;
+  box-shadow: var(--shadow-float);
+  padding: 10px;
+  z-index: 75;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.env-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.env-mode-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 11px;
+  border-radius: 12px;
+  background: var(--bg-chat);
+  border: 1px solid var(--border-subtle);
+  text-align: left;
+  color: var(--text-primary);
+}
+.env-mode-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-card-hover);
+}
+.env-mode-card.active {
+  border-color: var(--accent-blue-ring);
+  background: var(--accent-blue-soft);
+}
+
 @media (max-width: 1040px) {
   .status-pill { display: none; }
   .split-resizer-right { display: none; }

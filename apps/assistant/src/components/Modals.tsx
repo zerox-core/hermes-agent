@@ -10,11 +10,13 @@ import type {
   NativeSkillItem
 } from '../services/hermes-harness'
 import type {
+  CloudEnvMode,
+  HubConnectionConfig,
   MemoryItem,
   PersonaConfig,
   ProjectItem
 } from '../types/assistant'
-import { IconBlocks, IconClock, IconFolder, IconPlug, IconRefresh, IconSearch, IconSliders, IconSparkle } from './Icons'
+import { IconBlocks, IconClock, IconCloud, IconFolder, IconMonitor, IconPlug, IconRefresh, IconSearch, IconSliders, IconSparkle } from './Icons'
 
 export type ActiveModal = 'persona' | 'memory' | 'command' | 'settings' | 'skill' | 'project' | null
 export type ControlCenterTab = 'providers' | 'capabilities' | 'advanced'
@@ -45,6 +47,16 @@ interface ModalsProps {
     apiOrigin: string | null
     running: boolean
   }
+  cloudEnvMode: CloudEnvMode
+  sandboxHub: { baseUrl: string; namespace: string }
+  hubConfig: HubConnectionConfig
+  autoLocalRoute: boolean
+  localBridgeEnabled: boolean
+  onSelectCloudEnvMode: (mode: CloudEnvMode) => void
+  onSaveSandboxHub: (baseUrl: string, namespace: string) => void
+  onSaveHubConnection: (input: { baseUrl: string; token?: string; deviceName?: string }) => Promise<void>
+  onToggleAutoLocalRoute: () => void
+  onToggleLocalBridge: () => void
   gatewayStatus: GatewayStatusInfo
   messagingPlatforms: MessagingPlatformInfo[]
   mcpServers: McpServerInfo[]
@@ -151,6 +163,11 @@ export function Modals(props: ModalsProps) {
   const [gwHome, setGwHome] = useState(props.gatewayConfig.hermesHome)
   const [gwLauncher, setGwLauncher] = useState(props.gatewayConfig.launcherPath)
   const [gwSaving, setGwSaving] = useState(false)
+  const [hubUrl, setHubUrl] = useState(props.hubConfig.baseUrl || props.sandboxHub.baseUrl)
+  const [hubToken, setHubToken] = useState('')
+  const [hubDevice, setHubDevice] = useState(props.hubConfig.deviceName || '桌面端')
+  const [hubNamespace, setHubNamespace] = useState(props.sandboxHub.namespace || 'dev-test')
+  const [hubSaving, setHubSaving] = useState(false)
 
   // Custom Provider form state
   const [editingEpId, setEditingEpId] = useState<string | undefined>(undefined)
@@ -689,7 +706,7 @@ export function Modals(props: ModalsProps) {
               {([
                 ['providers', `模型与提供商 (${props.customEndpoints.length})`],
                 ['capabilities', '能力与多渠道'],
-                ['advanced', '本机网关']
+                ['advanced', '双端与网关']
               ] as const).map(([id, label]) => (
                 <button
                   key={id}
@@ -1194,49 +1211,151 @@ export function Modals(props: ModalsProps) {
               )}
 
               {tab === 'advanced' && (
-                <div className="panel-card" style={{ gap: 10 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <strong style={{ fontSize: 13 }}>本机 Hermes 网关路径</strong>
-                    <span style={{ fontSize: 11.5, color: props.gatewayConfig.running ? 'var(--accent-green)' : 'var(--text-tertiary)' }}>
-                      {props.gatewayConfig.running ? `在线 (${props.gatewayConfig.apiOrigin ?? 'ready'})` : '未连接'}
-                    </span>
+                <>
+                  <div className="panel-card" style={{ gap: 10 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: 13 }}>双端运行模式与云端 Hub</strong>
+                      <span className="skill-cat-pill">
+                        {props.cloudEnvMode === 'local_only' ? '开发隔离' : props.cloudEnvMode === 'sandbox' ? '测试沙盒' : '生产环境'}
+                      </span>
+                    </div>
+                    <div className="env-mode-grid">
+                      {([
+                        ['local_only', '开发隔离', '仅连本机网关，绝不触碰生产云端', <IconMonitor key="l" size={14} />],
+                        ['sandbox', '测试沙盒', '接入独立沙盒 Hub 联调跨端能力', <IconCloud key="s" size={14} />],
+                        ['production', '生产环境', '正式接入线上 Hub 与飞书/手机同步', <IconPlug key="p" size={14} />]
+                      ] as const).map(([modeId, title, desc, icon]) => (
+                        <button
+                          key={modeId}
+                          className={`env-mode-card ${props.cloudEnvMode === modeId ? 'active' : ''}`}
+                          onClick={() => props.onSelectCloudEnvMode(modeId)}
+                          type="button"
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 12.5 }}>
+                            {icon}
+                            <span>{title}</span>
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-tertiary)', lineHeight: 1.4 }}>{desc}</div>
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="perm-row" style={{ paddingTop: 2 }}>
+                      <div>
+                        <div style={{ fontWeight: 500, fontSize: 12.5 }}>本地需求自动切回本机</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>云端模式下识别到磁盘路径、本地文件、进程或端口查询时自动走本机网关</div>
+                      </div>
+                      <button className={`switch ${props.autoLocalRoute ? 'on' : ''}`} onClick={props.onToggleAutoLocalRoute} type="button" />
+                    </div>
+                    <div className="perm-row">
+                      <div>
+                        <div style={{ fontWeight: 500, fontSize: 12.5 }}>允许云端调度本机（Local Bridge）</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>电脑在线时作为本机执行节点，允许飞书 / Android 远程下发本机任务</div>
+                      </div>
+                      <button className={`switch ${props.localBridgeEnabled ? 'on' : ''}`} onClick={props.onToggleLocalBridge} type="button" />
+                    </div>
+
+                    {props.cloudEnvMode !== 'local_only' && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
+                        <div className="form-grid-2">
+                          <div className="cap-section">
+                            <div className="cap-label">{props.cloudEnvMode === 'sandbox' ? '沙盒 Hub 地址' : '生产 Hub 地址'}</div>
+                            <input
+                              className="field-input"
+                              value={hubUrl}
+                              onChange={e => setHubUrl(e.target.value)}
+                              placeholder="https://hub.example.com"
+                            />
+                          </div>
+                          <div className="cap-section">
+                            <div className="cap-label">{props.cloudEnvMode === 'sandbox' ? '沙盒命名空间' : '桌面节点名称'}</div>
+                            {props.cloudEnvMode === 'sandbox' ? (
+                              <input className="field-input" value={hubNamespace} onChange={e => setHubNamespace(e.target.value)} placeholder="dev-test" />
+                            ) : (
+                              <input className="field-input" value={hubDevice} onChange={e => setHubDevice(e.target.value)} placeholder="桌面端" />
+                            )}
+                          </div>
+                        </div>
+                        <div className="cap-section">
+                          <div className="cap-label">访问令牌（Token，留空保持不变）</div>
+                          <input
+                            className="field-input"
+                            type="password"
+                            value={hubToken}
+                            onChange={e => setHubToken(e.target.value)}
+                            placeholder={props.hubConfig.hasToken ? '已配置 Token（留空保持不变）' : '粘贴 Hub Bearer Token'}
+                          />
+                        </div>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                          <button
+                            className="btn-primary"
+                            disabled={hubSaving}
+                            onClick={() => {
+                              setHubSaving(true)
+                              if (props.cloudEnvMode === 'sandbox') {
+                                props.onSaveSandboxHub(hubUrl, hubNamespace)
+                              }
+                              void props
+                                .onSaveHubConnection({
+                                  baseUrl: hubUrl,
+                                  token: hubToken.trim() || undefined,
+                                  deviceName: hubDevice
+                                })
+                                .finally(() => {
+                                  setHubToken('')
+                                  setHubSaving(false)
+                                })
+                            }}
+                            type="button"
+                          >
+                            {hubSaving ? '保存中…' : '保存云端连接'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                    当前为本地开发版，所有配置与会话均保存在本机，不触碰线上生产环境。
+
+                  <div className="panel-card" style={{ gap: 10 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <strong style={{ fontSize: 13 }}>本机 Hermes 网关路径</strong>
+                      <span style={{ fontSize: 11.5, color: props.gatewayConfig.running ? 'var(--accent-green)' : 'var(--text-tertiary)' }}>
+                        {props.gatewayConfig.running ? `在线 (${props.gatewayConfig.apiOrigin ?? 'ready'})` : '未连接'}
+                      </span>
+                    </div>
+                    <div className="cap-section">
+                      <div className="cap-label">数据目录（HERMES_HOME）— 存放 config.yaml、记忆、技能与会话记录</div>
+                      <input className="field-input" value={gwHome} onChange={e => setGwHome(e.target.value)} placeholder="例如 F:\hermes" />
+                    </div>
+                    <div className="cap-section">
+                      <div className="cap-label">网关程序入口 — 客户端启动和重连本机网关时调用的可执行文件</div>
+                      <input className="field-input" value={gwLauncher} onChange={e => setGwLauncher(e.target.value)} placeholder="例如 F:\hermes\bin\hermes.exe" />
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                      <button
+                        className="btn-secondary"
+                        disabled={gwSaving}
+                        onClick={() => {
+                          setGwSaving(true)
+                          void props.onReconnectGateway().finally(() => setGwSaving(false))
+                        }}
+                        type="button"
+                      >
+                        重新连接
+                      </button>
+                      <button
+                        className="btn-primary"
+                        disabled={gwSaving}
+                        onClick={() => {
+                          setGwSaving(true)
+                          void props.onSaveGatewayConfig(gwHome, gwLauncher).finally(() => setGwSaving(false))
+                        }}
+                        type="button"
+                      >
+                        {gwSaving ? '应用中…' : '保存路径'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="cap-section">
-                    <div className="cap-label">数据目录（HERMES_HOME）— 存放 config.yaml、记忆、技能与会话记录</div>
-                    <input className="field-input" value={gwHome} onChange={e => setGwHome(e.target.value)} placeholder="例如 F:\hermes" />
-                  </div>
-                  <div className="cap-section">
-                    <div className="cap-label">网关程序入口 — 客户端启动和重连本机网关时调用的可执行文件</div>
-                    <input className="field-input" value={gwLauncher} onChange={e => setGwLauncher(e.target.value)} placeholder="例如 F:\hermes\bin\hermes.exe" />
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                    <button
-                      className="btn-secondary"
-                      disabled={gwSaving}
-                      onClick={() => {
-                        setGwSaving(true)
-                        void props.onReconnectGateway().finally(() => setGwSaving(false))
-                      }}
-                      type="button"
-                    >
-                      重新连接
-                    </button>
-                    <button
-                      className="btn-primary"
-                      disabled={gwSaving}
-                      onClick={() => {
-                        setGwSaving(true)
-                        void props.onSaveGatewayConfig(gwHome, gwLauncher).finally(() => setGwSaving(false))
-                      }}
-                      type="button"
-                    >
-                      {gwSaving ? '应用中…' : '保存路径'}
-                    </button>
-                  </div>
-                </div>
+                </>
               )}
             </div>
           </>
