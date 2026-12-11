@@ -336,6 +336,7 @@ export function App() {
         onSelectCloudEnvMode={store.setCloudEnvMode}
         onSaveSandboxHub={store.saveSandboxHub}
         onSaveHubConnection={store.saveHubConnection}
+        onTestHubConnection={store.testHubConnection}
         onToggleAutoLocalRoute={store.toggleAutoLocalRoute}
         onToggleLocalBridge={() => void store.togglePermission('localBridge')}
         gatewayStatus={store.gatewayStatus}

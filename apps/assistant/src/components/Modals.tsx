@@ -12,6 +12,7 @@ import type {
 import type {
   CloudEnvMode,
   HubConnectionConfig,
+  HubTestResult,
   MemoryItem,
   PersonaConfig,
   ProjectItem
@@ -55,6 +56,7 @@ interface ModalsProps {
   onSelectCloudEnvMode: (mode: CloudEnvMode) => void
   onSaveSandboxHub: (baseUrl: string, namespace: string) => void
   onSaveHubConnection: (input: { baseUrl: string; token?: string; deviceName?: string }) => Promise<void>
+  onTestHubConnection: (input?: { baseUrl?: string; token?: string }) => Promise<HubTestResult>
   onToggleAutoLocalRoute: () => void
   onToggleLocalBridge: () => void
   gatewayStatus: GatewayStatusInfo
@@ -168,6 +170,8 @@ export function Modals(props: ModalsProps) {
   const [hubDevice, setHubDevice] = useState(props.hubConfig.deviceName || '桌面端')
   const [hubNamespace, setHubNamespace] = useState(props.sandboxHub.namespace || 'dev-test')
   const [hubSaving, setHubSaving] = useState(false)
+  const [hubTesting, setHubTesting] = useState(false)
+  const [hubTestResult, setHubTestResult] = useState<HubTestResult | null>(null)
 
   // Custom Provider form state
   const [editingEpId, setEditingEpId] = useState<string | undefined>(undefined)
@@ -1264,7 +1268,7 @@ export function Modals(props: ModalsProps) {
                               className="field-input"
                               value={hubUrl}
                               onChange={e => setHubUrl(e.target.value)}
-                              placeholder="https://hub.example.com"
+                              placeholder={props.cloudEnvMode === 'production' ? 'https://hermes.zeroxcore.tech' : 'http://127.0.0.1:8800'}
                             />
                           </div>
                           <div className="cap-section">
@@ -1286,7 +1290,51 @@ export function Modals(props: ModalsProps) {
                             placeholder={props.hubConfig.hasToken ? '已配置 Token（留空保持不变）' : '粘贴 Hub Bearer Token'}
                           />
                         </div>
+                        {hubTestResult && (
+                          <div
+                            style={{
+                              padding: '7px 10px',
+                              borderRadius: 9,
+                              fontSize: 11.5,
+                              background: hubTestResult.authenticated ? 'rgba(50, 215, 75, 0.10)' : 'rgba(255, 159, 10, 0.12)',
+                              border: `1px solid ${hubTestResult.authenticated ? 'rgba(50, 215, 75, 0.32)' : 'rgba(255, 159, 10, 0.35)'}`,
+                              color: 'var(--text-primary)'
+                            }}
+                          >
+                            {hubTestResult.authenticated ? (
+                              <>
+                                连通成功 · 渠道 <strong>{hubTestResult.channel ?? 'desktop'}</strong>
+                                {hubTestResult.role ? ` (${hubTestResult.role})` : ''} · 主助手租约：
+                                {hubTestResult.leaseHeld
+                                  ? hubTestResult.leaseHeldByMe
+                                    ? '本机已持有'
+                                    : `由 ${hubTestResult.leaseHolder ?? '其他端'} 持有`
+                                  : '空闲可写'}
+                              </>
+                            ) : (
+                              <>{hubTestResult.error ?? '探测未通过'}</>
+                            )}
+                          </div>
+                        )}
                         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+                          <button
+                            className="btn-secondary"
+                            disabled={hubTesting || !hubUrl.trim()}
+                            onClick={() => {
+                              setHubTesting(true)
+                              setHubTestResult(null)
+                              void props
+                                .onTestHubConnection({
+                                  baseUrl: hubUrl,
+                                  token: hubToken.trim() || undefined
+                                })
+                                .then(setHubTestResult)
+                                .finally(() => setHubTesting(false))
+                            }}
+                            type="button"
+                          >
+                            {hubTesting ? '探测中…' : '测试连接'}
+                          </button>
                           <button
                             className="btn-primary"
                             disabled={hubSaving}

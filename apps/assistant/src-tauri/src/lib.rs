@@ -107,6 +107,167 @@ fn save_hub_connection(
     Ok(get_hub_connection(app))
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HubTestResult {
+    reachable: bool,
+    authenticated: bool,
+    channel: Option<String>,
+    channel_user: Option<String>,
+    role: Option<String>,
+    lease_held: bool,
+    lease_held_by_me: bool,
+    lease_holder: Option<String>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+async fn test_hub_connection(
+    app: tauri::AppHandle,
+    base_url: Option<String>,
+    token: Option<String>,
+) -> Result<HubTestResult, String> {
+    let stored = load_stored_hub(&app);
+    let clean_url = base_url
+        .map(|s| s.trim().trim_end_matches('/').to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(stored.base_url);
+    if clean_url.is_empty() {
+        return Ok(HubTestResult {
+            reachable: false,
+            authenticated: false,
+            channel: None,
+            channel_user: None,
+            role: None,
+            lease_held: false,
+            lease_held_by_me: false,
+            lease_holder: None,
+            error: Some("Hub 地址为空".to_string()),
+        });
+    }
+
+    let eff_token = token
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or(stored.token)
+        .filter(|s| !s.is_empty());
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let health_url = format!("{}/healthz", clean_url);
+    let health_resp = match client.get(&health_url).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return Ok(HubTestResult {
+                reachable: false,
+                authenticated: false,
+                channel: None,
+                channel_user: None,
+                role: None,
+                lease_held: false,
+                lease_held_by_me: false,
+                lease_holder: None,
+                error: Some(format!("无法连接到 Hub: {}", e)),
+            });
+        }
+    };
+    if !health_resp.status().is_success() {
+        return Ok(HubTestResult {
+            reachable: false,
+            authenticated: false,
+            channel: None,
+            channel_user: None,
+            role: None,
+            lease_held: false,
+            lease_held_by_me: false,
+            lease_holder: None,
+            error: Some(format!(
+                "健康检查失败 (HTTP {})，请确认填写的是 Hermes Hub 地址而非其他服务",
+                health_resp.status().as_u16()
+            )),
+        });
+    }
+
+    let Some(tok) = eff_token else {
+        return Ok(HubTestResult {
+            reachable: true,
+            authenticated: false,
+            channel: None,
+            channel_user: None,
+            role: None,
+            lease_held: false,
+            lease_held_by_me: false,
+            lease_holder: None,
+            error: Some("服务可达，但尚未填写 Bearer Token".to_string()),
+        });
+    };
+
+    let lease_url = format!("{}/api/lease/status?thread_id=main", clean_url);
+    let lease_resp = client
+        .get(&lease_url)
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !lease_resp.status().is_success() {
+        let code = lease_resp.status().as_u16();
+        let body = lease_resp.text().await.unwrap_or_default();
+        return Ok(HubTestResult {
+            reachable: true,
+            authenticated: false,
+            channel: None,
+            channel_user: None,
+            role: None,
+            lease_held: false,
+            lease_held_by_me: false,
+            lease_holder: None,
+            error: Some(format!("Token 鉴权或权限校验失败 (HTTP {}): {}", code, body)),
+        });
+    }
+    let lease_json: Value = lease_resp.json().await.unwrap_or(Value::Null);
+    let lease_held = lease_json
+        .get("held")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let lease_held_by_me = lease_json
+        .get("held_by_me")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let lease_holder = lease_json
+        .get("device_id")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    let msg_url = format!("{}/messages?thread_id=main&limit=1", clean_url);
+    let (mut channel, mut channel_user, mut role) = (None, None, None);
+    if let Ok(mr) = client.get(&msg_url).bearer_auth(&tok).send().await {
+        if mr.status().is_success() {
+            if let Ok(mj) = mr.json::<Value>().await {
+                if let Some(caller) = mj.get("caller") {
+                    channel = caller.get("channel").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    channel_user = caller.get("channel_user").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    role = caller.get("role").and_then(|v| v.as_str()).map(|s| s.to_string());
+                }
+            }
+        }
+    }
+
+    Ok(HubTestResult {
+        reachable: true,
+        authenticated: true,
+        channel,
+        channel_user,
+        role,
+        lease_held,
+        lease_held_by_me,
+        lease_holder,
+        error: None,
+    })
+}
+
 #[tauri::command]
 async fn hub_request(
     app: tauri::AppHandle,
@@ -124,10 +285,14 @@ async fn hub_request(
     }
 
     let url = format!("{}{}", cfg.base_url, path);
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
     let req = match method.to_uppercase().as_str() {
         "POST" => client.post(&url),
         "PUT" => client.put(&url),
+        "PATCH" => client.patch(&url),
         "DELETE" => client.delete(&url),
         _ => client.get(&url),
     }
@@ -502,6 +667,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_hub_connection,
             save_hub_connection,
+            test_hub_connection,
             hub_request,
             get_local_gateway_config,
             save_local_gateway_config,

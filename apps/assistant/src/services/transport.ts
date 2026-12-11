@@ -56,7 +56,8 @@ export class AssistantTransport {
     const res = await this.hub.sendChat({
       threadId: input.sessionId === 'main' ? 'main' : input.sessionId,
       content: input.content,
-      taskId: `msg_${Date.now()}`
+      taskId: `msg_${Date.now()}`,
+      baseRevision: input.lease.heldByMe ? input.lease.version : undefined
     })
     return { ok: true, target: 'cloud', reply: res.content }
   }

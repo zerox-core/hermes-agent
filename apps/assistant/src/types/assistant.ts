@@ -126,11 +126,28 @@ export interface HubConnectionConfig {
   deviceName: string
 }
 
+export interface HubTestResult {
+  reachable: boolean
+  authenticated: boolean
+  channel?: string | null
+  channelUser?: string | null
+  role?: string | null
+  leaseHeld: boolean
+  leaseHeldByMe: boolean
+  leaseHolder?: string | null
+  error?: string | null
+}
+
 export interface LeaseSnapshot {
   online: boolean
   heldByMe: boolean
   readOnly: boolean
   holderDeviceId: string | null
+  leaseId?: string | null
+  version?: number
+  expiresAt?: number
+  heartbeatSeconds?: number
+  handoverRequestedBy?: string | null
   lastError: string | null
 }
 

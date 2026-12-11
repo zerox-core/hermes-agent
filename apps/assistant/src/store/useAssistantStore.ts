@@ -27,6 +27,7 @@ import type {
   DeviceInfo,
   EndpointKind,
   HubConnectionConfig,
+  HubTestResult,
   LeaseSnapshot,
   MemoryItem,
   ModelOption,
@@ -776,12 +777,21 @@ export function useAssistantStore() {
   }, [])
 
   useEffect(() => {
-    if (!hubConfig.configured) return
+    if (!hubConfig.configured || cloudEnvMode === 'local_only') return
+    void transport.hub.getLeaseStatus('main').then(setLease).catch(() => undefined)
+    const intervalMs = Math.max(12_000, (lease.heartbeatSeconds ?? 15) * 1000)
     const timer = window.setInterval(() => {
-      void transport.hub.getLeaseStatus('main').then(setLease).catch(() => undefined)
-    }, 30_000)
+      if (lease.heldByMe && lease.leaseId) {
+        void transport.hub
+          .renewLease('main', lease.leaseId)
+          .then(setLease)
+          .catch(() => transport.hub.getLeaseStatus('main').then(setLease).catch(() => undefined))
+      } else {
+        void transport.hub.getLeaseStatus('main').then(setLease).catch(() => undefined)
+      }
+    }, intervalMs)
     return () => window.clearInterval(timer)
-  }, [hubConfig.configured])
+  }, [hubConfig.configured, cloudEnvMode, lease.heldByMe, lease.leaseId, lease.heartbeatSeconds])
 
   const activeSession = useMemo(
     () => sessions.find(s => s.id === activeSessionId) ?? null,
@@ -1154,42 +1164,112 @@ export function useAssistantStore() {
 
       // Fallback / Cloud Hub path
       if (activeEndpoint === 'cloud' && cloudEnvMode === 'local_only') {
-        notify('当前为「本地仅开发」模式，已阻止发往生产云端（可在连接设置切到测试沙盒）')
+        notify('当前为「开发隔离」模式，已阻止发往云端（请在「双端与网关」切到测试沙盒或生产环境）')
+        return
+      }
+      if (activeEndpoint === 'cloud' && !hubConfig.configured) {
+        notify('尚未配置云端 Hub 地址与 Token，请先在「双端与网关」中完成连接配置')
         return
       }
       const targetSessionId = activeSession ? activeSession.id : `s_${Date.now()}`
-      const result = await transport.sendMessage({
-        sessionId: targetSessionId,
-        endpoint: activeEndpoint,
-        content,
-        lease
-      })
-      if (!result.ok) {
-        notify(result.error ?? '发送失败')
-        return
+      const threadId = targetSessionId === 'main' ? 'main' : targetSessionId
+      let effectiveLease = lease
+      if (activeEndpoint === 'cloud' && !lease.heldByMe && !lease.readOnly) {
+        try {
+          effectiveLease = await transport.hub.acquireLease(threadId)
+          setLease(effectiveLease)
+        } catch {
+          // Best-effort lease acquire before write; /chat also enforces require_lease_for_write
+        }
       }
       const userMsg: ChatMessage = { id: `u_${Date.now()}`, role: 'user', text: content }
-      const assistantMsg: ChatMessage = { id: `a_${Date.now() + 1}`, role: 'assistant', intro: result.reply ?? '已处理。' }
+      const pendingAssistantId = `a_${Date.now() + 1}`
+      const pendingAssistant: ChatMessage = {
+        id: pendingAssistantId,
+        role: 'assistant',
+        streaming: true,
+        statusBubble: { phase: 'thinking', label: '云端 Hub 处理中…' }
+      }
       if (!activeSession) {
         const created: AssistantSession = {
           id: targetSessionId,
           group: '个人助理',
           title: content.slice(0, 14),
           subtitle: '刚刚',
-          status: 'idle',
-          channel: activeEndpoint === 'cloud' ? '桌面' : '本地',
+          status: 'running',
+          channel: activeEndpoint === 'cloud' ? '跨端' : '本地',
           endpoint: activeEndpoint,
-          messages: [userMsg, assistantMsg]
+          messages: [userMsg, pendingAssistant]
         }
         setSessions(prev => [prev[0], created, ...prev.slice(1)])
         setActiveSessionId(targetSessionId)
       } else {
         setSessions(prev =>
-          prev.map(s => (s.id === activeSession.id ? { ...s, messages: [...s.messages, userMsg, assistantMsg] } : s))
+          prev.map(s =>
+            s.id === activeSession.id
+              ? { ...s, status: 'running', messages: [...s.messages, userMsg, pendingAssistant] }
+              : s
+          )
         )
       }
+      setStreamingSessionId(targetSessionId)
+      try {
+        const result = await transport.sendMessage({
+          sessionId: targetSessionId,
+          endpoint: activeEndpoint,
+          content,
+          lease: effectiveLease
+        })
+        if (!result.ok) {
+          throw new Error(result.error ?? '发送失败')
+        }
+        setSessions(prev =>
+          prev.map(s =>
+            s.id === targetSessionId
+              ? {
+                  ...s,
+                  status: 'idle',
+                  subtitle: '刚刚',
+                  messages: s.messages.map(m =>
+                    m.id === pendingAssistantId
+                      ? { id: pendingAssistantId, role: 'assistant', text: result.reply ?? '已处理。' }
+                      : m
+                  )
+                }
+              : s
+          )
+        )
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err)
+        if (errMsg.includes('403') || errMsg.includes('not_lease_holder') || errMsg.includes('409')) {
+          void transport.hub.getLeaseStatus('main').then(setLease).catch(() => undefined)
+        }
+        setSessions(prev =>
+          prev.map(s =>
+            s.id === targetSessionId
+              ? {
+                  ...s,
+                  status: 'idle',
+                  messages: s.messages.map(m =>
+                    m.id === pendingAssistantId
+                      ? {
+                          id: pendingAssistantId,
+                          role: 'assistant',
+                          error: errMsg,
+                          statusBubble: { phase: 'error', label: '云端发送失败', detail: errMsg }
+                        }
+                      : m
+                  )
+                }
+              : s
+          )
+        )
+        notify(`云端发送失败：${errMsg}`)
+      } finally {
+        setStreamingSessionId(null)
+      }
     },
-    [activeSession, activeEndpoint, autoLocalRoute, cloudEnvMode, draftModelOverride, draftProjectId, draftReasoningOverride, lease, notify, projects, sendDirectToSession, sessionModelOverrides, sessionReasoningOverrides, streamingSessionId]
+    [activeSession, activeEndpoint, autoLocalRoute, cloudEnvMode, draftModelOverride, draftProjectId, draftReasoningOverride, hubConfig.configured, lease, notify, projects, sendDirectToSession, sessionModelOverrides, sessionReasoningOverrides, streamingSessionId]
   )
 
   const removeQueuedMessage = useCallback((sessionId: string, itemId: string) => {
@@ -1446,10 +1526,32 @@ export function useAssistantStore() {
   )
 
   const takeoverCloudLease = useCallback(async () => {
-    await transport.hub.requestHandover('main')
-    setLease(prev => ({ ...prev, heldByMe: true, readOnly: false, holderDeviceId: 'desktop:self' }))
-    notify('已接管云端主助手租约')
+    try {
+      const res = await transport.hub.requestHandover('main')
+      if (res.lease) setLease(res.lease)
+      if (res.acquired) {
+        notify('已接管云端主助手租约')
+      } else if (res.requested) {
+        notify('已向当前持有端发送交接请求，对方释放后将自动接管')
+      }
+    } catch (err) {
+      notify(`租约接管失败：${err instanceof Error ? err.message : String(err)}`)
+    }
   }, [notify])
+
+  const testHubConnection = useCallback(
+    async (input?: { baseUrl?: string; token?: string }): Promise<HubTestResult> => {
+      const res = await transport.hub.testConnection(input)
+      if (res.authenticated) {
+        void transport.hub.getLeaseStatus('main').then(setLease).catch(() => undefined)
+        notify(`云端 Hub 已连通（渠道：${res.channel ?? 'unknown'}）`)
+      } else if (res.error) {
+        notify(`云端 Hub 探测未通过：${res.error}`)
+      }
+      return res
+    },
+    [notify]
+  )
 
   const savePersona = useCallback(
     async (next: PersonaConfig) => {
@@ -2654,6 +2756,9 @@ export function useAssistantStore() {
     memories,
     archiveMemory: (id: string) => {
       setMemories(prev => prev.filter(m => m.id !== id))
+      if (cloudEnvMode !== 'local_only' && hubConfig.configured) {
+        void transport.hub.archiveMemory(id).catch(() => undefined)
+      }
       notify('已归档该条记忆')
     },
     persona,
@@ -2669,6 +2774,7 @@ export function useAssistantStore() {
     lease,
     setLease,
     takeoverCloudLease,
+    testHubConnection,
     localGatewayWarm: localGatewayWarm || harnessConnected,
     gatewayStatus,
     messagingPlatforms,
