@@ -316,24 +316,31 @@ export class HubClient {
     scope: 'global' | 'project'
     projectSlug?: string | null
     threadId?: string
-  }): Promise<boolean> {
-    if (!isTauriRuntime()) return false
+    title?: string
+    kind?: string
+    clientId?: string
+    source?: string
+  }): Promise<{ ok: boolean; entryId: string | null }> {
+    if (!isTauriRuntime()) return { ok: false, entryId: null }
     try {
-      await invokeNative('hub_request', {
+      const res = await invokeNative<{ entry?: { id?: number | string } }>('hub_request', {
         method: 'POST',
         path: '/api/memory',
         body: {
-          kind: input.scope === 'project' ? 'note' : 'idea',
-          title: input.scope === 'project' && input.projectSlug ? `[project:${input.projectSlug}]` : '',
+          kind: input.kind ?? (input.scope === 'project' ? 'note' : 'idea'),
+          title:
+            input.title ??
+            (input.scope === 'project' && input.projectSlug ? `[project:${input.projectSlug}]` : ''),
           content: input.content,
           thread_id: input.threadId ?? 'main',
-          source: 'desktop',
-          client_id: `desktop-${Date.now()}`
+          source: input.source ?? 'desktop',
+          client_id: input.clientId ?? `desktop-${Date.now()}`
         }
       })
-      return true
+      const entryId = res?.entry?.id != null ? String(res.entry.id) : null
+      return { ok: true, entryId }
     } catch {
-      return false
+      return { ok: false, entryId: null }
     }
   }
 

@@ -9,6 +9,12 @@ import type {
   MessagingPlatformInfo,
   NativeSkillItem
 } from '../services/hermes-harness'
+import {
+  ACTIVITY_TTL_OPTIONS,
+  type ActivityCacheEntry,
+  formatActivityClock,
+  formatRemainingTtl
+} from '../services/memory-sync'
 import type {
   CloudEnvMode,
   HubConnectionConfig,
@@ -40,6 +46,12 @@ interface ModalsProps {
   soulMd: string
   memories: MemoryItem[]
   localMemories: LocalMemoryEntry[]
+  activityCache: ActivityCacheEntry[]
+  activityTtlHours: number
+  onSetActivityTtlHours: (hours: number) => void
+  onPinActivityEntry: (id: string) => Promise<void>
+  onRemoveActivityEntry: (id: string) => Promise<void>
+  onSyncMemoriesNow: () => Promise<void>
   projectCloudMemoryEnabled: boolean
   onToggleProjectCloudMemory: () => void
   gatewayConfig: {
@@ -105,7 +117,7 @@ interface ModalsProps {
 
 export function Modals(props: ModalsProps) {
   const [tab, setTab] = useState<ControlCenterTab>(props.initialSettingsTab)
-  const [memoryScope, setMemoryScope] = useState<'global' | 'project'>('global')
+  const [memoryScope, setMemoryScope] = useState<'global' | 'project' | 'activity'>('global')
 
   const [pName, setPName] = useState(props.persona.name)
   const [soulText, setSoulText] = useState(props.soulMd)
@@ -567,9 +579,20 @@ export function Modals(props: ModalsProps) {
 
         {props.modal === 'memory' && (
           <>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong>记忆管理（L1 全局 / L2 项目隔离）</strong>
-              <button className="icon-sq-btn" onClick={props.onClose} type="button">×</button>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <strong>记忆管理（L1 全局 / L2 项目 / 临时动态）</strong>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  className="btn-secondary"
+                  style={{ padding: '4px 10px', fontSize: 11.5 }}
+                  onClick={() => void props.onSyncMemoriesNow()}
+                  data-tooltip="立即从云端拉取 L1 记忆、补推待同步动态并清理过期临时缓存"
+                  type="button"
+                >
+                  立即同步
+                </button>
+                <button className="icon-sq-btn" onClick={props.onClose} type="button">×</button>
+              </div>
             </div>
             <div className="model-scope-seg" style={{ width: 'fit-content' }}>
               <button
@@ -577,14 +600,21 @@ export function Modals(props: ModalsProps) {
                 onClick={() => setMemoryScope('global')}
                 type="button"
               >
-                L1 全局个人记忆
+                L1 全局与云端
               </button>
               <button
                 className={`model-scope-btn ${memoryScope === 'project' ? 'active' : ''}`}
                 onClick={() => setMemoryScope('project')}
                 type="button"
               >
-                L2 当前项目记忆{props.activeSessionTitle ? ` · ${props.activeSessionTitle.slice(0, 8)}` : ''}
+                L2 当前项目{props.activeSessionTitle ? ` · ${props.activeSessionTitle.slice(0, 8)}` : ''}
+              </button>
+              <button
+                className={`model-scope-btn ${memoryScope === 'activity' ? 'active' : ''}`}
+                onClick={() => setMemoryScope('activity')}
+                type="button"
+              >
+                项目动态 · 临时缓存 ({props.activityCache.length})
               </button>
             </div>
             {memoryScope === 'project' && (
@@ -603,67 +633,175 @@ export function Modals(props: ModalsProps) {
                 />
               </div>
             )}
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input
-                className="field-input"
-                value={newMemoryNote}
-                onChange={e => setNewMemoryNote(e.target.value)}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && newMemoryNote.trim()) {
+            {memoryScope !== 'activity' ? (
+              <div style={{ display: 'flex', gap: 6 }}>
+                <input
+                  className="field-input"
+                  value={newMemoryNote}
+                  onChange={e => setNewMemoryNote(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter' && newMemoryNote.trim()) {
+                      void props.onAppendLocalMemory(memoryScope, newMemoryNote.trim())
+                      setNewMemoryNote('')
+                    }
+                  }}
+                  placeholder={memoryScope === 'global' ? '记录一条长期个人记忆（同步至本机与云端 Hub）…' : '记录一条仅当前项目可见的记忆…'}
+                />
+                <button
+                  className="btn-primary"
+                  style={{ flexShrink: 0 }}
+                  disabled={!newMemoryNote.trim()}
+                  onClick={() => {
                     void props.onAppendLocalMemory(memoryScope, newMemoryNote.trim())
                     setNewMemoryNote('')
-                  }
-                }}
-                placeholder={memoryScope === 'global' ? '记录一条长期个人记忆（写入 memories/MEMORY.md）…' : '记录一条仅当前项目可见的记忆…'}
-              />
-              <button
-                className="btn-primary"
-                style={{ flexShrink: 0 }}
-                disabled={!newMemoryNote.trim()}
-                onClick={() => {
-                  void props.onAppendLocalMemory(memoryScope, newMemoryNote.trim())
-                  setNewMemoryNote('')
-                }}
-                type="button"
-              >
-                写入
-              </button>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 320, overflowY: 'auto' }}>
-              {props.localMemories.filter(m => m.scope === memoryScope).length > 0 ? (
+                  }}
+                  type="button"
+                >
+                  写入
+                </button>
+              </div>
+            ) : (
+              <div className="perm-row" style={{ padding: '6px 10px', borderRadius: 10, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
+                <div>
+                  <div style={{ fontWeight: 500, fontSize: 12.5 }}>本地项目动态自动蒸馏上传（Muse 风格）</div>
+                  <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
+                    每轮实质任务结束后自动上传一句进展摘要供云端/手机检索，超期自动归档不污染长期记忆
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                  {ACTIVITY_TTL_OPTIONS.map(opt => (
+                    <button
+                      key={opt.hours}
+                      className={`provider-tab ${props.activityTtlHours === opt.hours ? 'active' : ''}`}
+                      onClick={() => props.onSetActivityTtlHours(opt.hours)}
+                      type="button"
+                    >
+                      {opt.hours === 0 ? '关闭' : opt.hours === 168 ? '7天' : `${opt.hours}h`}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 340, overflowY: 'auto' }}>
+              {memoryScope === 'activity' ? (
+                props.activityCache.length === 0 ? (
+                  <div style={{ fontSize: 12, color: 'var(--text-tertiary)', padding: '16px 6px', textAlign: 'center' }}>
+                    暂无项目动态缓存。在本地项目工作区完成实质任务后，系统会自动提炼进展摘要并同步至云端。
+                  </div>
+                ) : (
+                  props.activityCache.map(item => (
+                    <div
+                      key={item.id}
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 12,
+                        background: 'var(--bg-chat)',
+                        border: '1px solid var(--border-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 4
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span style={{ fontSize: 11, color: 'var(--text-tertiary)', fontVariantNumeric: 'tabular-nums' }}>
+                            {formatActivityClock(item.createdAt)}
+                          </span>
+                          <span className="skill-cat-pill">{item.projectName}</span>
+                          <strong style={{ fontSize: 12.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {item.title}
+                          </strong>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              color: item.pinned
+                                ? 'var(--accent-blue)'
+                                : item.syncStatus === 'synced'
+                                  ? 'var(--accent-green)'
+                                  : 'var(--text-tertiary)'
+                            }}
+                          >
+                            {item.syncStatus === 'synced' ? '已同步云端' : item.syncStatus === 'pending' ? '待同步' : '仅本地'} · {formatRemainingTtl(item.expiresAt, item.pinned)}
+                          </span>
+                          <button
+                            className="btn-secondary"
+                            style={{ padding: '2px 7px', fontSize: 10.5 }}
+                            onClick={() => void props.onPinActivityEntry(item.id)}
+                            data-tooltip={item.pinned ? '取消固化，恢复到期自动清理' : '固化为长期记忆，不再自动过期'}
+                            type="button"
+                          >
+                            {item.pinned ? '取消固化' : '固化'}
+                          </button>
+                          <button
+                            className="btn-secondary"
+                            style={{ padding: '2px 7px', fontSize: 10.5 }}
+                            onClick={() => void props.onRemoveActivityEntry(item.id)}
+                            type="button"
+                          >
+                            清除
+                          </button>
+                        </div>
+                      </div>
+                      <div style={{ fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.5 }}>{item.summary}</div>
+                    </div>
+                  ))
+                )
+              ) : memoryScope === 'global' ? (
+                <>
+                  {props.memories.length > 0 && (
+                    <div style={{ fontSize: 11, color: 'var(--text-tertiary)', padding: '2px 2px 0' }}>
+                      云端跨端主记忆（{props.memories.length} 条 · 多端实时共享）
+                    </div>
+                  )}
+                  {props.memories.map(m => (
+                    <div key={`cloud-${m.id}`} style={{ padding: '10px 12px', borderRadius: 12, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 4 }}>
+                        <span>[{m.source} · {m.time}]</span>
+                        <button onClick={() => props.onArchiveMemory(m.id)} type="button">归档</button>
+                      </div>
+                      <div style={{ fontSize: 12.5, lineHeight: 1.5 }}>{m.text}</div>
+                    </div>
+                  ))}
+                  {props.localMemories.filter(m => m.scope === 'global').length > 0 && (
+                    <div style={{ fontSize: 11, color: 'var(--text-tertiary)', padding: '6px 2px 0' }}>
+                      本机长期记忆文件（MEMORY.md）
+                    </div>
+                  )}
+                  {props.localMemories
+                    .filter(m => m.scope === 'global')
+                    .map(m => (
+                      <div key={m.id} style={{ padding: '10px 12px', borderRadius: 12, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 4 }}>
+                          <span>{m.title}</span>
+                        </div>
+                        <pre style={{ margin: 0, fontSize: 12.5, whiteSpace: 'pre-wrap', fontFamily: 'inherit' }}>{m.content}</pre>
+                      </div>
+                    ))}
+                </>
+              ) : props.localMemories.filter(m => m.scope === 'project').length > 0 ? (
                 props.localMemories
-                  .filter(m => m.scope === memoryScope)
+                  .filter(m => m.scope === 'project')
                   .map(m => (
                     <div key={m.id} style={{ padding: '10px 12px', borderRadius: 12, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 4 }}>
                         <span>{m.title}</span>
-                        {memoryScope === 'project' && (
-                          <button
-                            className="btn-secondary"
-                            style={{ padding: '2px 8px', fontSize: 10.5 }}
-                            onClick={() => void props.onAppendLocalMemory('global', `[来自项目 ${props.activeSessionTitle ?? ''}] ${m.content.slice(0, 240)}`)}
-                            type="button"
-                          >
-                            提升到 L1 全局
-                          </button>
-                        )}
+                        <button
+                          className="btn-secondary"
+                          style={{ padding: '2px 8px', fontSize: 10.5 }}
+                          onClick={() => void props.onAppendLocalMemory('global', `[来自项目 ${props.activeSessionTitle ?? ''}] ${m.content.slice(0, 240)}`)}
+                          type="button"
+                        >
+                          提升到 L1 全局
+                        </button>
                       </div>
                       <pre style={{ margin: 0, fontSize: 12.5, whiteSpace: 'pre-wrap', fontFamily: 'inherit' }}>{m.content}</pre>
                     </div>
                   ))
-              ) : memoryScope === 'global' ? (
-                props.memories.map(m => (
-                  <div key={m.id} style={{ padding: '10px 12px', borderRadius: 12, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--text-tertiary)', marginBottom: 4 }}>
-                      <span>[{m.source} · {m.time}]</span>
-                      <button onClick={() => props.onArchiveMemory(m.id)} type="button">归档</button>
-                    </div>
-                    <div style={{ fontSize: 13 }}>{m.text}</div>
-                  </div>
-                ))
               ) : (
                 <div style={{ padding: 14, borderRadius: 12, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)', fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                  当前项目还没有独立记忆，上方输入内容即可写入专属项目记忆文件（与 L1 全局记忆完全隔离）。
+                  当前项目还没有独立长期记忆，上方输入内容即可写入专属项目记忆文件（与 L1 全局记忆完全隔离）；日常任务进展会自动记录在「项目动态 · 临时缓存」中。
                 </div>
               )}
             </div>
@@ -1257,6 +1395,24 @@ export function Modals(props: ModalsProps) {
                         <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>电脑在线时作为本机执行节点，允许飞书 / Android 远程下发本机任务</div>
                       </div>
                       <button className={`switch ${props.localBridgeEnabled ? 'on' : ''}`} onClick={props.onToggleLocalBridge} type="button" />
+                    </div>
+                    <div className="perm-row">
+                      <div>
+                        <div style={{ fontWeight: 500, fontSize: 12.5 }}>项目动态临时缓存时效（自动归档）</div>
+                        <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>本地项目实质任务完成后自动提炼一句动态上传云端，超期自动清理</div>
+                      </div>
+                      <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+                        {ACTIVITY_TTL_OPTIONS.map(opt => (
+                          <button
+                            key={opt.hours}
+                            className={`provider-tab ${props.activityTtlHours === opt.hours ? 'active' : ''}`}
+                            onClick={() => props.onSetActivityTtlHours(opt.hours)}
+                            type="button"
+                          >
+                            {opt.hours === 0 ? '关闭' : opt.hours === 168 ? '7天' : `${opt.hours}h`}
+                          </button>
+                        ))}
+                      </div>
                     </div>
 
                     {props.cloudEnvMode !== 'local_only' && (

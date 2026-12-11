@@ -325,6 +325,12 @@ export function App() {
         soulMd={store.soulMd}
         memories={store.memories}
         localMemories={store.localMemories}
+        activityCache={store.activityCache}
+        activityTtlHours={store.activityTtlHours}
+        onSetActivityTtlHours={store.setActivityTtlHours}
+        onPinActivityEntry={store.pinActivityEntry}
+        onRemoveActivityEntry={store.removeActivityEntry}
+        onSyncMemoriesNow={store.syncMemoriesNow}
         projectCloudMemoryEnabled={store.currentProjectCloudMemoryEnabled}
         onToggleProjectCloudMemory={store.toggleProjectCloudMemoryRecall}
         gatewayConfig={store.gatewayConfig}
