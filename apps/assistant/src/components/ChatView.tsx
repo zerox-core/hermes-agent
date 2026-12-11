@@ -644,7 +644,7 @@ export function ChatView(props: ChatViewProps) {
                     }
                   }}
                   type="button"
-                  title="快速切换模型，或进入模型与提供商管理"
+                  data-tooltip="快速切换模型，或进入模型与提供商管理"
                 >
                   <span className="composer-model-star">✦</span>
                   <span className="composer-model-name">{props.effectiveModel.model || '同步模型中…'}</span>
@@ -804,7 +804,7 @@ export function ChatView(props: ChatViewProps) {
                     setEnvPopoverOpen(false)
                   }}
                   type="button"
-                  title="切换当前窗口或全局推理强度"
+                  data-tooltip="切换当前窗口或全局推理强度"
                 >
                   <span className="composer-model-provider">推理</span>
                   <span className="composer-model-name">{reasoningLabel(props.effectiveReasoning)}</span>
@@ -861,7 +861,7 @@ export function ChatView(props: ChatViewProps) {
                       props.onSwitchEndpoint('cloud')
                     }}
                     type="button"
-                    title="项目工作区已绑定本机磁盘目录，固定本机执行；云端记忆召回可在右侧「记忆」面板单独开关"
+                    data-tooltip="项目工作区已绑定本机磁盘目录，固定本机执行；云端记忆召回可在右侧「记忆」面板单独开关"
                   >
                     <IconFolder size={12} />
                     <span className="composer-model-name">本机目录</span>
@@ -877,7 +877,7 @@ export function ChatView(props: ChatViewProps) {
                         setReasoningOpen(false)
                       }}
                       type="button"
-                      title="切换本机网关 / 云端 Hub 执行环境与智能本地路由"
+                      data-tooltip="切换本机网关 / 云端 Hub 执行环境与智能本地路由"
                     >
                       {props.activeEndpoint === 'cloud' ? <IconCloud size={13} /> : <IconMonitor size={13} />}
                       <span className="composer-model-name">
@@ -989,7 +989,7 @@ export function ChatView(props: ChatViewProps) {
                   <button
                     className={`queue-mode-btn ${busySendMode === 'queue' ? 'active' : ''}`}
                     onClick={() => setBusySendMode('queue')}
-                    title="新消息先进入等待队列，等当前回复完成后自动发送"
+                    data-tooltip="新消息先进入等待队列，等当前回复完成后自动发送"
                     type="button"
                   >
                     <IconQueue size={11} />
@@ -998,7 +998,7 @@ export function ChatView(props: ChatViewProps) {
                   <button
                     className={`queue-mode-btn steer ${busySendMode === 'steer' ? 'active' : ''}`}
                     onClick={() => setBusySendMode('steer')}
-                    title="在当前任务的下一个安全点原生注入纠偏指令，保留已完成进度并顺势调整方向"
+                    data-tooltip="在当前任务的下一个安全点原生注入纠偏指令，保留已完成进度并顺势调整方向"
                     type="button"
                   >
                     <IconZap size={11} />
@@ -1025,13 +1025,13 @@ export function ChatView(props: ChatViewProps) {
               }
             />
             {props.isStreaming && (
-              <button className="stop-btn" onClick={() => void props.onInterrupt()} type="button" title="停止当前生成" aria-label="停止生成">■</button>
+              <button className="stop-btn" onClick={() => void props.onInterrupt()} type="button" data-tooltip="停止当前生成" aria-label="停止生成">■</button>
             )}
             <button
               className="send-btn"
               onClick={() => void handleSend()}
               type="button"
-              title={props.isStreaming ? (busySendMode === 'queue' ? '加入等待队列' : '中断并立即插队') : '发送消息'}
+              data-tooltip={props.isStreaming ? (busySendMode === 'queue' ? '加入等待队列' : '原生注入插队纠偏') : '发送消息'}
               aria-label="发送消息"
             >
               {props.isStreaming && busySendMode === 'queue' ? <IconQueue size={15} /> : props.isStreaming && busySendMode === 'steer' ? <IconZap size={15} /> : '↑'}

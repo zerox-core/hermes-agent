@@ -111,7 +111,7 @@ export function Inspector(props: InspectorProps) {
         <button
           className="inspector-close-btn"
           onClick={props.onCollapseInspector}
-          title="收起右侧栏 (Ctrl+\)"
+          data-tooltip="收起右侧栏 (Ctrl+\)"
           type="button"
           aria-label="收起右侧栏"
         >
@@ -240,7 +240,7 @@ export function Inspector(props: InspectorProps) {
                       <button
                         style={{ minWidth: 0, flex: 1, textAlign: 'left' }}
                         onClick={() => props.onOpenSkillEditor(sk)}
-                        title={`${zh.titleZh} (${sk.name})\n${zh.summaryZh}\n点击查看或编辑底层 SKILL.md`}
+                        data-tooltip={`${zh.titleZh} (${sk.name})\n${zh.summaryZh}\n点击查看或编辑 SKILL.md`}
                         type="button"
                       >
                         <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
@@ -256,15 +256,17 @@ export function Inspector(props: InspectorProps) {
                       <button
                         className="icon-sq-btn"
                         style={{ width: 24, height: 24, borderRadius: 7 }}
-                        title={sk.locked ? '已锁定（防止 Agent 自动改写），点击解锁' : '未锁定，点击锁定保护'}
+                        data-tooltip={sk.locked ? '已锁定：防止 Agent 自动改写该技能\n点击解锁' : '未锁定：允许 Agent 按需自动优化该技能\n点击上锁保护'}
                         onClick={() => void props.onLockNativeSkill(sk.name, !sk.locked)}
                         type="button"
+                        aria-label={sk.locked ? '解锁技能' : '锁定技能'}
                       >
                         {sk.locked ? <IconLock size={13} /> : <IconUnlock size={13} />}
                       </button>
                       <button
                         className={`switch ${sk.enabled !== false ? 'on' : ''}`}
                         onClick={() => void props.onToggleNativeSkill(sk.name, sk.enabled === false)}
+                        data-tooltip={sk.enabled !== false ? '该技能已启用（点击停用）' : '该技能已停用（点击启用）'}
                         type="button"
                         aria-label={zh.titleZh}
                       />

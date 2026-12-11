@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react'
 
 import { ChatView } from './components/ChatView'
+import { GlobalTooltip } from './components/GlobalTooltip'
 import { Inspector } from './components/Inspector'
 import { type ActiveModal, type ControlCenterTab, Modals } from './components/Modals'
 import { Sidebar } from './components/Sidebar'
@@ -375,6 +376,7 @@ export function App() {
       />
 
       {store.toast && <div className="toast">{store.toast}</div>}
+      <GlobalTooltip />
     </div>
   )
 }

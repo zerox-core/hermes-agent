@@ -45,7 +45,7 @@ export function TopBar(props: TopBarProps) {
         <button
           className={`icon-sq-btn desktop-sidebar-btn ${props.sidebarOpen ? 'active' : ''}`}
           onClick={props.onToggleSidebar}
-          title={props.sidebarOpen ? '收起左侧栏 (Ctrl+B)' : '展开左侧栏 (Ctrl+B)'}
+          data-tooltip={props.sidebarOpen ? '收起左侧栏 (Ctrl+B)' : '展开左侧栏 (Ctrl+B)'}
           type="button"
           aria-label="开关左侧栏"
         >
@@ -58,7 +58,7 @@ export function TopBar(props: TopBarProps) {
             if (props.localGatewayWarm) props.onOpenConnectionSettings()
             else void props.onReconnectGateway()
           }}
-          title="点击配置本地网关与云端 Hub 双端连接"
+          data-tooltip="点击配置本地网关与云端 Hub 双端连接"
           type="button"
         >
           <span className={`dot ${props.localGatewayWarm ? 'dot-green' : 'dot-amber'}`} />
@@ -67,19 +67,19 @@ export function TopBar(props: TopBarProps) {
       </div>
 
       <div className="topbar-right">
-        <button className="pill-btn" onClick={() => setOpenMenu(prev => (prev === 'task' ? null : 'task'))} type="button">
+        <button className="pill-btn" onClick={() => setOpenMenu(prev => (prev === 'task' ? null : 'task'))} data-tooltip="查看后台运行中的任务与待审批项" type="button">
           <span>任务</span>
           {props.activeTasks.length > 0 && <span className="task-badge">{props.activeTasks.length}</span>}
         </button>
 
         <div className="theme-switch-pill" role="group" aria-label="深色与浅色主题">
-          <button className={`theme-dot theme-dot-dark ${props.theme === 'dark' ? 'active' : ''}`} onClick={() => props.onSelectTheme('dark')} type="button" aria-label="深空暗色" />
-          <button className={`theme-dot theme-dot-light ${props.theme === 'light' ? 'active' : ''}`} onClick={() => props.onSelectTheme('light')} type="button" aria-label="暖象牙浅色" />
+          <button className={`theme-dot theme-dot-dark ${props.theme === 'dark' ? 'active' : ''}`} onClick={() => props.onSelectTheme('dark')} data-tooltip="深空暗色主题" type="button" aria-label="深空暗色" />
+          <button className={`theme-dot theme-dot-light ${props.theme === 'light' ? 'active' : ''}`} onClick={() => props.onSelectTheme('light')} data-tooltip="暖象牙浅色主题" type="button" aria-label="暖象牙浅色" />
         </div>
 
-        <button className="icon-sq-btn" onClick={props.onOpenCommand} title="命令面板 (Ctrl+K)" type="button" aria-label="命令面板">⌘</button>
+        <button className="icon-sq-btn" onClick={props.onOpenCommand} data-tooltip="命令面板 (Ctrl+K)" type="button" aria-label="命令面板">⌘</button>
 
-        <button className="user-avatar" onClick={props.onOpenSettings} title="模型与能力配置" type="button" aria-label="模型与能力配置">J</button>
+        <button className="user-avatar" onClick={props.onOpenSettings} data-tooltip="模型与能力控制中心" type="button" aria-label="模型与能力配置">J</button>
       </div>
 
       {openMenu === 'task' && (
