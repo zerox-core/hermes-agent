@@ -2,6 +2,7 @@ mod bot_homes;
 mod gateway_cache;
 mod hermes_harness;
 mod local_workspace;
+mod workspace;
 mod ws_bridge;
 
 use hermes_harness::{HarnessState, HarnessStatus, PublicGatewayConfig, SharedHarnessState};
@@ -621,6 +622,23 @@ fn save_pasted_attachment(
 }
 
 #[tauri::command]
+async fn project_digest(
+    app: tauri::AppHandle, state: tauri::State<'_, SharedHarnessState>,
+    project_id: String, expected_path: String, hours: u32, codex: bool, expected_home: String,
+) -> Result<Value, String> {
+    let dir = app.path().app_data_dir().map_err(|_| "应用目录不可用")?;
+    let (home, launcher) = hermes_harness::resolve_paths(state.inner(), &dir);
+    if home != std::path::Path::new(&expected_home) {
+        return Err("当前档案已切换".into());
+    }
+    let (py, _) = hermes_harness::resolve_python_exe(state.inner(), &dir, &home, &launcher)
+        .map_err(|_| "无法定位 Hermes 运行环境")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        workspace::read(&expected_home, &project_id, &expected_path, hours, codex, &py)
+    }).await.map_err(|_| "检查未完成")?
+}
+
+#[tauri::command]
 fn list_projects(app: tauri::AppHandle) -> Result<Vec<ProjectEntry>, String> {
     let home = resolve_configured_hermes_home(&app)?;
     local_workspace::list_projects(&home)
@@ -752,6 +770,7 @@ pub fn run() {
             read_archive_doc,
             save_archive_doc,
             save_pasted_attachment,
+            project_digest,
             list_projects,
             save_projects,
             pick_folder,

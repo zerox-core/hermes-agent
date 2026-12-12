@@ -232,7 +232,7 @@ export function useAssistantStore() {
     apiOrigin: string | null
     running: boolean
   }>({
-    hermesHome: 'F:\\hermes',
+    hermesHome: harness.isAvailable() ? '' : 'F:\\hermes',
     launcherPath: 'F:\\hermes\\bin\\hermes.exe',
     apiOrigin: null,
     running: false
@@ -317,6 +317,26 @@ export function useAssistantStore() {
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
   }, [theme])
+
+  useEffect(() => {
+    if (!harness.isAvailable()) return
+    let live = true
+    void harness.getLocalGatewayConfig().then(cfg => {
+      if (live) setGatewayConfig(cfg)
+    }).catch(() => { if (live) notify('无法读取本机档案路径') })
+    return () => { live = false }
+  }, [notify])
+
+  useEffect(() => {
+    if (!harness.isAvailable() || !gatewayConfig.hermesHome) return
+    let live = true
+    setProjects([])
+    setDraftProjectId(null)
+    void harness.listProjects().then(items => {
+      if (live) setProjects(items)
+    }).catch(() => { if (live) notify('无法读取当前档案的项目列表') })
+    return () => { live = false }
+  }, [gatewayConfig.hermesHome, notify])
 
   const refreshNativeSessions = useCallback(async () => {
     if (!harness.isAvailable()) return
@@ -657,14 +677,13 @@ export function useAssistantStore() {
             }
           }
         }
-        const [modelInfo, modelFetchRes, loadedSoul, loadedSkills, loadedDocs, loadedCron, loadedProjects, loadedCfg, loadedEps] = await Promise.all([
+        const [modelInfo, modelFetchRes, loadedSoul, loadedSkills, loadedDocs, loadedCron, loadedCfg, loadedEps] = await Promise.all([
           harness.getModelInfo().catch(() => null),
           fetchModelsWithRetry(),
           harness.readSoulMd().catch(() => ''),
           harness.listSkills().catch(() => []),
           harness.listArchiveDocs().catch(() => []),
           harness.listCronJobs().catch(() => []),
-          harness.listProjects().catch(() => []),
           harness.getGatewayConfig().catch(() => ({}) as Record<string, unknown>),
           harness.listCustomEndpoints().catch(() => [] as CustomEndpointRecord[]),
           refreshNativeSessions().catch(() => undefined)
@@ -672,7 +691,6 @@ export function useAssistantStore() {
         const modelOpts = modelFetchRes.opts
         if (loadedSoul) setSoulMd(loadedSoul)
         if (Array.isArray(loadedSkills)) setNativeSkills(loadedSkills)
-        if (Array.isArray(loadedProjects)) setProjects(loadedProjects)
         if (loadedCfg && typeof loadedCfg === 'object') {
           setRawGatewayConfig(loadedCfg)
           const webObj = (loadedCfg.web as Record<string, unknown> | undefined) ?? {}

@@ -9,6 +9,7 @@ import iconMemoryImg from '../assets/icons/icon-memory.webp'
 import iconModelsImg from '../assets/icons/icon-models.webp'
 import iconPersonaImg from '../assets/icons/icon-persona.webp'
 import {
+  IconBranch,
   IconChevronRight,
   IconClock,
   IconClose,
@@ -43,6 +44,7 @@ interface InspectorProps {
   onChangeAssistantTab: (t: AssistantTab) => void
   onChangeWorkbenchTab: (t: WorkbenchTab) => void
   onOpenPersona: () => void
+  onOpenDigest: () => void
   onOpenMemory: () => void
   onOpenModelManager: () => void
   onOpenCapabilities: () => void
@@ -214,6 +216,9 @@ export function Inspector(props: InspectorProps) {
                 </button>
               </div>
 
+              <button type="button" className="digest-open" onClick={props.onOpenDigest}>
+                <IconBranch />工作动态<span>项目与 Codex</span><IconChevronRight />
+              </button>
               <div className="device-panel">
                 <div className="device-panel-head">
                   <span style={{ fontSize: 12.5, fontWeight: 600 }}>常驻与设备</span>

@@ -1,3 +1,4 @@
+import { WorkspaceDigest } from './components/WorkspaceDigest'
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react'
 
 import { ChatView } from './components/ChatView'
@@ -12,7 +13,7 @@ import type { ProjectItem } from './types/assistant'
 
 export function App() {
   const store = useAssistantStore()
-  const [modal, setModal] = useState<ActiveModal>(null)
+  const [modal, setModal] = useState<ActiveModal | 'digest'>(null)
   const [settingsTab, setSettingsTab] = useState<ControlCenterTab>('providers')
   const [editingSkillName, setEditingSkillName] = useState<string | null>(null)
   const [editingProject, setEditingProject] = useState<ProjectItem | null>(null)
@@ -291,6 +292,7 @@ export function App() {
           onChangeAssistantTab={store.setAssistantTab}
           onChangeWorkbenchTab={store.setWorkbenchTab}
           onOpenPersona={() => setModal('persona')}
+          onOpenDigest={() => setModal('digest')}
           onOpenMemory={() => setModal('memory')}
           onOpenModelManager={() => openControlCenter('providers')}
           onOpenCapabilities={() => openControlCenter('capabilities')}
@@ -313,8 +315,14 @@ export function App() {
         />
       )}
 
+      {modal === 'digest' && <WorkspaceDigest
+        key={JSON.stringify([store.gatewayConfig.hermesHome, store.projects.map(p => [p.id, p.path, p.archived])])}
+        projects={store.projects} home={store.gatewayConfig.hermesHome}
+        onClose={() => setModal(null)}
+        onAdd={() => { setEditingProject(null); setModal('project') }}
+      />}
       <Modals
-        modal={modal}
+        modal={modal === 'digest' ? null : modal}
         initialSettingsTab={settingsTab}
         editingSkill={editingSkill}
         editingProject={editingProject}
@@ -369,7 +377,7 @@ export function App() {
         }}
       />
 
-      {modal !== 'memory' && store.toast && <div className="toast">{store.toast}</div>}
+      {modal !== 'digest' && modal !== 'memory' && store.toast && <div className="toast">{store.toast}</div>}
       <GlobalTooltip />
     </div>
   )
