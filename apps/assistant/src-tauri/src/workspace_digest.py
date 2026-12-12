@@ -1,7 +1,8 @@
 """One-shot desktop reader adapted from ZeroXCore a97f7d2a tools/hermes_workspace_digest.py."""
 
-import sqlite3
 import ctypes
+from datetime import datetime
+import sqlite3
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -212,7 +213,112 @@ def git_report(root, since):
             "modified": modified, "conflicts": conflicts}
 
 
-def codex_report(root, db, since, now):
+MAX_REPORTS = 12
+TAIL_BYTES = 2 * 1024 * 1024
+LIFECYCLE = {"task_started": "open", "task_complete": "report", "turn_aborted": "interrupted",
+             "turn_started": "open", "turn_complete": "report", "turn_cancelled": "interrupted"}
+
+
+def folder_key(path):
+    return os.path.normcase(os.path.normpath(path.removeprefix("\\\\?\\")))
+
+
+def latest_event(stream):
+    # Read a bounded tail. Never fall back to an earlier answer after a torn record.
+    stream.seek(0, os.SEEK_END)
+    start = max(0, stream.tell() - TAIL_BYTES)
+    stream.seek(start)
+    if start:
+        stream.readline(TAIL_BYTES)
+    for raw in reversed(stream.read(TAIL_BYTES).splitlines()):
+        if not raw.strip():
+            continue
+        if b'"event_msg"' not in raw and raw.rstrip().endswith(b"}"):
+            continue
+        record = json.loads(raw)
+        if record.get("type") != "event_msg":
+            continue
+        payload = record["payload"]
+        event = payload.get("type")
+        if event in LIFECYCLE:
+            return record, LIFECYCLE[event]
+        if event == "user_message":
+            return record, "open"
+    raise ValueError
+
+
+def excerpt(text):
+    if not isinstance(text, str):
+        return ""
+    text = re.sub(r"<oai-mem-citation>.*", "", text[:16000], flags=re.DOTALL)
+    text = re.sub(r"\x60{3}.*?(?:\x60{3}|$)", "", text, flags=re.DOTALL)
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]", "", text)
+    safe = []
+    for line in text.splitlines():
+        if re.search(r"(?i)bearer\s|sk-[\w-]{12}|(?:token|api[-_ ]?key|password|secret|密钥|密码|令牌)"
+                     r"[\s\x60\"']*[:=：]|PRIVATE KEY|gh[pousr]_|https?://|[A-Za-z0-9_/-]{42,}", line):
+            continue
+        plain = line.replace("**", "").replace("\x60", "").strip(" #\t-•")
+        if plain:
+            safe.append(plain)
+    return "\n".join(safe)[:1800]
+
+
+def task_report(root, base, thread_id, filename, since, now):
+    if not isinstance(filename, str) or not isinstance(thread_id, str):
+        raise ValueError
+    if os.name == "nt" and re.match(r"^\\\\\?\\[a-zA-Z]:\\", filename):
+        filename = filename[4:]
+    path = Path(filename)
+    relative = path.relative_to(base / "sessions")
+    if not re.fullmatch(r"[\w-]{8,80}", thread_id) or not path.name.endswith(f"-{thread_id}.jsonl"):
+        raise ValueError
+    if ".." in relative.parts or not path.name.startswith("rollout-"):
+        raise ValueError
+    validate_directory(path.parent)
+    if os.name == "nt" and ":" in path.name:
+        raise ValueError
+    info = path.lstat()
+    if linked(info) or not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError
+    with path.open("rb") as stream:
+        meta = json.loads(stream.readline(256 * 1024))
+        if meta.get("type") != "session_meta" or meta["payload"].get("id") != thread_id:
+            raise ValueError
+        if folder_key(meta["payload"]["cwd"]) != folder_key(str(root)):
+            raise ValueError
+        event, state = latest_event(stream)
+    when = datetime.fromisoformat(event["timestamp"])
+    stamp = int(when.timestamp())
+    if when.tzinfo is None or stamp < since or stamp > now:
+        raise ValueError
+    text = excerpt(event["payload"].get("last_agent_message")) if state == "report" else ""
+    return {"time": stamp, "state": state if text or state != "report" else "empty", "text": text}
+
+
+def add_reports(result, db_conn, base, root, filters, params, since, now):
+    result["reports"] = []
+    result["unavailable"] = 0
+    result["omitted"] = max(0, result["sessions"] - MAX_REPORTS)
+    try:
+        rows = db_conn.execute("SELECT id, rollout_path FROM threads " + filters +
+                               " ORDER BY updated_at DESC, id LIMIT ?", (*params, MAX_REPORTS)).fetchall()
+    except sqlite3.Error:
+        result["unavailable"] = result["sessions"]
+        result["omitted"] = 0
+        return
+    for thread_id, filename in rows:
+        try:
+            item = task_report(root, base, thread_id, filename, since, now)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+            result["unavailable"] += 1
+        else:
+            result["reports"].append(item)
+
+
+def codex_report(root, db, since, now, tasks=False):
     validate_directory(root)
     validate_directory(db.parent)
     for suffix in ("", "-wal", "-shm", "-journal"):
@@ -230,21 +336,26 @@ def codex_report(root, db, since, now):
         db_conn.execute("PRAGMA trusted_schema=OFF")
         if not db_conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='threads'").fetchone():
             raise ValueError
-        def key(path):
-            return os.path.normcase(os.path.normpath(path.removeprefix("\\\\?\\")))
-        db_conn.create_function("folder_key", 1, key)
-        count, latest = db_conn.execute(
-            "SELECT COUNT(*), MAX(updated_at) FROM threads WHERE archived=0 "
-            "AND updated_at BETWEEN ? AND ? AND cwd IS NOT NULL AND folder_key(cwd)=?",
-            (since, now, key(str(root)))).fetchone()
-        return {"sessions": count, "last": latest}
+        db_conn.create_function("folder_key", 1, folder_key)
+        filters = ("WHERE archived=0 AND updated_at BETWEEN ? AND ? "
+                   "AND cwd IS NOT NULL AND folder_key(cwd)=?")
+        params = (since, now, folder_key(str(root)))
+        db_conn.execute("BEGIN")
+        count, latest = db_conn.execute("SELECT COUNT(*), MAX(updated_at) FROM threads " + filters,
+                                        params).fetchone()
+        result = {"sessions": count, "last": latest}
+        if tasks:
+            add_reports(result, db_conn, db.parent, root, filters, params, since, now)
+        return result
     finally:
         db_conn.close()
 
 
-def report(root, hours, db=None):
+def report(root, hours, db=None, tasks=False):
     now = int(time.time())
     since = now - hours * 3600
+    if hours == 0:
+        since = int(datetime.fromtimestamp(now).replace(hour=0, minute=0, second=0, microsecond=0).timestamp())
     result = {"git": None, "codex": None}
     try:
         result["git"] = git_report(root, since)
@@ -252,7 +363,7 @@ def report(root, hours, db=None):
         pass
     if db:
         try:
-            result["codex"] = codex_report(root, db, since, now)
+            result["codex"] = codex_report(root, db, since, now, tasks)
         except (OSError, ValueError, sqlite3.Error):
             pass
     return result
@@ -262,4 +373,4 @@ if __name__ == "__main__":
     request = json.load(sys.stdin)
     home = request.get("codex")
     db_path = Path(home) / "state_5.sqlite" if home else None
-    print(json.dumps(report(Path(request["path"]), request["hours"], db_path)))
+    print(json.dumps(report(Path(request["path"]), request["hours"], db_path, request.get("tasks") is True)))

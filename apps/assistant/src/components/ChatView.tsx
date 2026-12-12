@@ -1015,7 +1015,7 @@ export function ChatView(props: ChatViewProps) {
               value={input}
               onChange={e => setInput(e.target.value)}
               onPaste={handlePaste}
-              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void handleSend() } }}
+              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void handleSend() } }}
               placeholder={
                 props.isStreaming
                   ? busySendMode === 'queue'

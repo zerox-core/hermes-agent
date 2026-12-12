@@ -1,3 +1,4 @@
+import { workQuestion, type Period } from './services/workspace-digest'
 import { WorkspaceDigest } from './components/WorkspaceDigest'
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react'
 
@@ -13,6 +14,7 @@ import type { ProjectItem } from './types/assistant'
 
 export function App() {
   const store = useAssistantStore()
+  const [requestedPeriod, setRequestedPeriod] = useState<Period | null>(null)
   const [modal, setModal] = useState<ActiveModal | 'digest'>(null)
   const [settingsTab, setSettingsTab] = useState<ControlCenterTab>('providers')
   const [editingSkillName, setEditingSkillName] = useState<string | null>(null)
@@ -228,7 +230,12 @@ export function App() {
               store.setRightMode('workbench')
               store.setWorkbenchTab('preview')
             }}
-            onSendMessage={store.sendMessage}
+            onSendMessage={async (text, mode) => {
+              const period = workQuestion(text)
+              if (period === null) return store.sendMessage(text, mode)
+              setRequestedPeriod(period)
+              setModal('digest')
+            }}
             onInterrupt={store.interruptTurn}
             onRetryMessage={store.retryMessage}
             onEditAndResend={store.editAndResend}
@@ -292,7 +299,7 @@ export function App() {
           onChangeAssistantTab={store.setAssistantTab}
           onChangeWorkbenchTab={store.setWorkbenchTab}
           onOpenPersona={() => setModal('persona')}
-          onOpenDigest={() => setModal('digest')}
+          onOpenDigest={() => { setRequestedPeriod(null); setModal('digest') }}
           onOpenMemory={() => setModal('memory')}
           onOpenModelManager={() => openControlCenter('providers')}
           onOpenCapabilities={() => openControlCenter('capabilities')}
@@ -318,6 +325,7 @@ export function App() {
       {modal === 'digest' && <WorkspaceDigest
         key={JSON.stringify([store.gatewayConfig.hermesHome, store.projects.map(p => [p.id, p.path, p.archived])])}
         projects={store.projects} home={store.gatewayConfig.hermesHome}
+        requestedPeriod={requestedPeriod}
         onClose={() => setModal(null)}
         onAdd={() => { setEditingProject(null); setModal('project') }}
       />}

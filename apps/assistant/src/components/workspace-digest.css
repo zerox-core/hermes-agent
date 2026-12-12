@@ -28,7 +28,7 @@
 .workspace-digest input { margin: 0; accent-color: var(--accent-blue); }
 .workspace-digest label { cursor: pointer; }
 .workspace-digest svg, .workspace-digest input { flex-shrink: 0; }
-.digest-list { overflow-y: auto; min-height: 64px; max-height: 43vh; }
+.digest-list { overflow-y: auto; min-height: 64px; max-height: 46vh; }
 .workspace-digest .digest-project, .digest-list article {
   width: 100%;
   padding: 13px 0;
@@ -71,4 +71,18 @@
   .workspace-digest footer { justify-content: flex-end; }
   .workspace-digest .digest-controls { gap: 8px 5px; }
   .digest-controls .mode-seg-btn { min-width: 69px; padding: 4px 6px; }
+}
+.digest-sources { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; }
+.workspace-digest .digest-controls { row-gap: 12px; }
+.workspace-digest .task-line { margin: 6px 0; padding: 2px 0; }
+.task-line header { margin-bottom: 4px; }
+.task-line b { font-size: 12px; color: var(--text-secondary); font-weight: 500; }
+.task-line .needs-attention { color: var(--accent-clay); }
+.workspace-digest details { font-size: 12px; line-height: 1.6; color: var(--text-secondary); margin: 6px 0; }
+.workspace-digest summary { cursor: pointer; }
+.workspace-digest details p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.workspace-digest .git-report[open] summary { margin-bottom: 6px; }
+@media (max-height: 650px) {
+  .modal-card.workspace-digest { gap: 10px; }
+  .workspace-digest .digest-list { min-height: 112px; }
 }

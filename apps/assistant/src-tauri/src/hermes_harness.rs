@@ -216,6 +216,11 @@ pub(crate) fn hidden_command(program: &Path) -> Command {
 }
 
 fn probe_health_sync(api_origin: &str) -> bool {
+    // A blocking reqwest client cannot be dropped inside a Tauri async command.
+    std::thread::scope(|scope| scope.spawn(|| check_health(api_origin)).join().unwrap_or(false))
+}
+
+fn check_health(api_origin: &str) -> bool {
     let Ok(client) = reqwest::blocking::Client::builder()
         .no_proxy()
         .timeout(Duration::from_millis(700))
@@ -321,10 +326,18 @@ pub fn ensure_endpoint(
             .map(|s| s.to_string()),
     };
 
-    if let Ok(mut guard) = state.lock() {
-        if Path::new(&ep.profile_id) != home {
-            return Err("Gateway 档案与当前目录不匹配".into());
+    if Path::new(&ep.profile_id) != home {
+        return Err("Gateway 档案与当前目录不匹配".into());
+    }
+    // The launcher may return before the HTTP listener responds on cold starts.
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while !probe_health_sync(&ep.api_origin) {
+        if Instant::now() >= deadline {
+            return Err("本机网关启动后未响应，请重试".into());
         }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    if let Ok(mut guard) = state.lock() {
         guard.endpoint = Some(ep.clone());
         guard.repo_root = Some(resolve_repo_root(&home).to_string_lossy().to_string());
     }

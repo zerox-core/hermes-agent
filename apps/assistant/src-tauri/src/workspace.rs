@@ -22,9 +22,10 @@ pub fn read(
     expected_path: &str,
     hours: u32,
     codex: bool,
+    tasks: bool,
     python: &str,
 ) -> Result<Value, String> {
-    if !matches!(hours, 24 | 168) {
+    if !matches!(hours, 0 | 24 | 168) || (tasks && !codex) {
         return Err("时间范围无效".into());
     }
     let path = project_path(home, id)?;
@@ -42,7 +43,7 @@ pub fn read(
     } else {
         None
     };
-    let input = json!({"path": path, "hours": hours, "codex": db_home});
+    let input = json!({"path": path, "hours": hours, "codex": db_home, "tasks": tasks});
     let mut child = hermes_harness::hidden_command(Path::new(python))
         .env_clear()
         .envs(std::env::vars_os().filter(|(key, _)| {

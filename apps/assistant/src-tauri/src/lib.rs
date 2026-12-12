@@ -624,7 +624,7 @@ fn save_pasted_attachment(
 #[tauri::command]
 async fn project_digest(
     app: tauri::AppHandle, state: tauri::State<'_, SharedHarnessState>,
-    project_id: String, expected_path: String, hours: u32, codex: bool, expected_home: String,
+    project_id: String, expected_path: String, hours: u32, codex: bool, tasks: bool, expected_home: String,
 ) -> Result<Value, String> {
     let dir = app.path().app_data_dir().map_err(|_| "应用目录不可用")?;
     let (home, launcher) = hermes_harness::resolve_paths(state.inner(), &dir);
@@ -634,7 +634,7 @@ async fn project_digest(
     let (py, _) = hermes_harness::resolve_python_exe(state.inner(), &dir, &home, &launcher)
         .map_err(|_| "无法定位 Hermes 运行环境")?;
     tauri::async_runtime::spawn_blocking(move || {
-        workspace::read(&expected_home, &project_id, &expected_path, hours, codex, &py)
+        workspace::read(&expected_home, &project_id, &expected_path, hours, codex, tasks, &py)
     }).await.map_err(|_| "检查未完成")?
 }
 
