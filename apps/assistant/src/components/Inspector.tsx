@@ -3,7 +3,22 @@ import { useState } from 'react'
 import type { ArchiveDocEntry, NativeCronJob, NativeSkillItem } from '../services/hermes-harness'
 import type { AssistantTab, CloudEnvMode, DeviceInfo, PersonaConfig, RightPanelMode, WorkbenchTab } from '../types/assistant'
 import { formatScheduleZh, localizeSkill } from '../utils/skill-l10n'
-import { IconClock, IconClose, IconFile, IconLock, IconShield, IconSparkle, IconUnlock, IconUser } from './Icons'
+import hermesOrbImg from '../assets/icons/hermes-orb.webp'
+import iconCapabilitiesImg from '../assets/icons/icon-capabilities.webp'
+import iconMemoryImg from '../assets/icons/icon-memory.webp'
+import iconModelsImg from '../assets/icons/icon-models.webp'
+import iconPersonaImg from '../assets/icons/icon-persona.webp'
+import {
+  IconChevronRight,
+  IconClock,
+  IconClose,
+  IconFile,
+  IconLock,
+  IconShield,
+  IconSparkle,
+  IconUnlock,
+  IconUser
+} from './Icons'
 import { MarkdownBody } from './MarkdownBody'
 
 interface InspectorProps {
@@ -123,8 +138,10 @@ export function Inspector(props: InspectorProps) {
       {props.rightMode === 'assistant' ? (
         <>
           <div className="assistant-hero">
-            <div className="hermes-orb"><span style={{ fontSize: 22, color: '#c95b38' }}>✦</span></div>
-            <div style={{ fontSize: 16, fontWeight: 700 }}>{props.persona.shortName}</div>
+            <div className="hermes-orb-media">
+              <img src={hermesOrbImg} alt="Hermes" className="hermes-orb-img" draggable={false} />
+            </div>
+            <div style={{ fontSize: 16, fontWeight: 700, letterSpacing: '-0.01em' }}>{props.persona.shortName}</div>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--text-secondary)' }}>
               <span className={`dot ${props.localGatewayWarm ? 'dot-green' : 'dot-amber'}`} />
               <span>{props.activeModelLabel || '本地网关在线'}</span>
@@ -148,68 +165,96 @@ export function Inspector(props: InspectorProps) {
           {props.assistantTab === 'identity' && (
             <>
               <div className="widget-grid">
-                <button className="widget-tile widget-persona" onClick={props.onOpenPersona} type="button">
-                  <div>
-                    <div style={{ fontSize: 16, fontWeight: 700 }}>人设</div>
-                    <div style={{ fontSize: 11, opacity: 0.88, marginTop: 3 }}>SOUL.md · 边界</div>
+                <button className="bento-card glow-clay" onClick={props.onOpenPersona} type="button">
+                  <div className="bento-card-top">
+                    <img src={iconPersonaImg} alt="" className="bento-3d-icon" draggable={false} />
+                    <span className="bento-meta-right">
+                      <IconChevronRight size={13} className="bento-chevron" />
+                    </span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600 }}><span>点击编辑</span><span>›</span></div>
+                  <div>
+                    <div className="bento-title">人设</div>
+                    <div className="bento-sub">SOUL.md · 边界</div>
+                  </div>
                 </button>
-                <button className="widget-tile widget-memory" onClick={props.onOpenMemory} type="button">
-                  <div>
-                    <div style={{ fontSize: 16, fontWeight: 700 }}>记忆</div>
-                    <div style={{ fontSize: 11, opacity: 0.88, marginTop: 3 }}>L1 全局 · L2 项目</div>
+                <button className="bento-card glow-blue" onClick={props.onOpenMemory} type="button">
+                  <div className="bento-card-top">
+                    <img src={iconMemoryImg} alt="" className="bento-3d-icon" draggable={false} />
+                    <span className="bento-meta-right">
+                      <span>{props.memoryCount}</span>
+                      <IconChevronRight size={13} className="bento-chevron" />
+                    </span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600 }}><span>{props.memoryCount} 份</span><span>›</span></div>
+                  <div>
+                    <div className="bento-title">记忆</div>
+                    <div className="bento-sub">全局与项目记忆</div>
+                  </div>
+                </button>
+                <button className="bento-card glow-teal" onClick={props.onOpenModelManager} type="button">
+                  <div className="bento-card-top">
+                    <img src={iconModelsImg} alt="" className="bento-3d-icon" draggable={false} />
+                    <span className="bento-meta-right">
+                      <IconChevronRight size={13} className="bento-chevron" />
+                    </span>
+                  </div>
+                  <div>
+                    <div className="bento-title">模型与通道</div>
+                    <div className="bento-sub">提供商 · 模型列表</div>
+                  </div>
+                </button>
+                <button className="bento-card glow-violet" onClick={props.onOpenCapabilities} type="button">
+                  <div className="bento-card-top">
+                    <img src={iconCapabilitiesImg} alt="" className="bento-3d-icon" draggable={false} />
+                    <span className="bento-meta-right">
+                      <IconChevronRight size={13} className="bento-chevron" />
+                    </span>
+                  </div>
+                  <div>
+                    <div className="bento-title">能力与扩展</div>
+                    <div className="bento-sub">搜索 · 渠道 · MCP</div>
+                  </div>
                 </button>
               </div>
 
-              <div className="widget-grid">
-                <button className="widget-tile widget-models" onClick={props.onOpenModelManager} type="button">
-                  <div>
-                    <div style={{ fontSize: 14.5, fontWeight: 700 }}>模型与通道</div>
-                    <div style={{ fontSize: 11, opacity: 0.86, marginTop: 2 }}>提供商 · 精选 ID</div>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600 }}><span>管理</span><span>›</span></div>
-                </button>
-                <button className="widget-tile widget-caps" onClick={props.onOpenCapabilities} type="button">
-                  <div>
-                    <div style={{ fontSize: 14.5, fontWeight: 700 }}>能力与扩展</div>
-                    <div style={{ fontSize: 11, opacity: 0.86, marginTop: 2 }}>搜索 · 多模态 · 渠道</div>
-                  </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, fontWeight: 600 }}><span>配置</span><span>›</span></div>
-                </button>
-              </div>
-
-              <div className="kv-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ fontSize: 12.5 }}>设备与常驻</strong>
-                  <span style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>
-                    {props.cloudEnvMode === 'local_only' ? '开发隔离模式' : props.cloudEnvMode === 'sandbox' ? '测试沙盒' : '生产模式'}
+              <div className="device-panel">
+                <div className="device-panel-head">
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>常驻与设备</span>
+                  <span className="device-mode-tag">
+                    {props.cloudEnvMode === 'local_only' ? '开发隔离' : props.cloudEnvMode === 'sandbox' ? '测试沙盒' : '生产模式'}
                   </span>
                 </div>
                 <div className="perm-row">
                   <div>
                     <div style={{ fontWeight: 500, fontSize: 12 }}>关闭时最小化到托盘</div>
-                    <div style={{ fontSize: 10.5, color: 'var(--text-tertiary)' }}>保持后台定时任务与通知</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 1 }}>保持后台定时任务与通知</div>
                   </div>
                   <button className={`switch ${props.minimizeToTray ? 'on' : ''}`} onClick={() => void props.onToggleMinimizeToTray()} type="button" aria-label="最小化到托盘" />
                 </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 5, marginTop: 2 }}>
-                  {props.devices.map(d => (
-                    <div key={d.id} className="kv-row" style={{ fontSize: 11.5 }}>
-                      <span style={{ color: 'var(--text-secondary)' }}>{d.label}</span>
-                      <span style={{ color: d.id === 'desktop' ? 'var(--accent-green)' : 'var(--text-tertiary)', maxWidth: 168, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {d.id === 'desktop'
-                          ? props.localGatewayWarm
-                            ? props.localBridgeEnabled && props.cloudEnvMode !== 'local_only'
-                              ? '在线 · 已桥接云端'
-                              : '在线 · 本机主控'
-                            : '待机'
-                          : '预留协同槽位'}
+                <div className="device-strip">
+                  {props.devices.map(d => {
+                    const isDesktop = d.id === 'desktop'
+                    const online = isDesktop && props.localGatewayWarm
+                    const tip = isDesktop
+                      ? online
+                        ? props.localBridgeEnabled && props.cloudEnvMode !== 'local_only'
+                          ? '本机在线 · 已桥接云端协同'
+                          : '本机在线 · 仅本机主控'
+                        : '本机网关待机'
+                      : `${d.label} · 预留协同槽位`
+                    return (
+                      <span
+                        key={d.id}
+                        className={`device-chip ${online ? 'online' : ''}`}
+                        data-tooltip={tip}
+                      >
+                        <span className={`dot ${online ? 'dot-green' : 'dot-muted'}`} style={{ width: 6, height: 6 }} />
+                        <span>{d.label}</span>
+                        {isDesktop && online && props.localBridgeEnabled && props.cloudEnvMode !== 'local_only' && (
+                          <span style={{ fontSize: 10, color: 'var(--accent-green)', fontWeight: 500 }}>已桥接</span>
+                        )}
                       </span>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               </div>
             </>

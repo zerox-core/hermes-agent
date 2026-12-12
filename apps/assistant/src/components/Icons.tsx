@@ -317,4 +317,23 @@ export function IconCloud({ size = 14, ...rest }: IconProps) {
   )
 }
 
+export function IconLayers({ size = 14, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <polygon points="12 2 2 7 12 12 22 7 12 2" />
+      <polyline points="2 12 12 17 22 12" />
+      <polyline points="2 17 12 22 22 17" />
+    </svg>
+  )
+}
+
+export function IconChevronRight({ size = 13, ...rest }: IconProps) {
+  return (
+    <svg {...baseProps(size, rest)}>
+      <path d="m9 18 6-6-6-6" />
+    </svg>
+  )
+}
+
+
 
