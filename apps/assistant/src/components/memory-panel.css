@@ -65,3 +65,17 @@
   .memory-modal .mem-tabs { justify-content: space-between; gap: 4px; }
   .memory-modal .mem-tab { gap: 4px; font-size: 12px; }
 }
+.bot-homes .bot-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.bot-homes .mem-ghost-btn { align-self: flex-start; }
+.bot-homes .mem-feed { max-height: 38vh; }
+.bot-homes article p { color: var(--text-secondary); margin-top: 3px; }
+.bot-homes article small { margin-left: 0; }
+.bot-homes form { padding: 10px 0 0; }
+.bot-homes .field-input { width: 100%; }
+.bot-homes footer { flex-wrap: wrap; gap: 8px; }
+.bot-homes footer span { flex: 1; min-width: 90px; }
+.bot-homes [role="status"]:not(:empty) { margin-top: 4px; }
+.memory-modal .mem-tabs { flex-wrap: wrap; }
+@media (max-width: 480px) {
+  .memory-modal .mem-tab svg { display: none; }
+}

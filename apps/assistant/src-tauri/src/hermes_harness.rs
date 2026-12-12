@@ -180,7 +180,7 @@ pub fn resolve_repo_root(home: &Path) -> PathBuf {
     std::env::current_dir().unwrap_or_else(|_| home.to_path_buf())
 }
 
-fn hidden_command(program: &Path) -> Command {
+pub(crate) fn hidden_command(program: &Path) -> Command {
     let cmd = Command::new(program);
     #[cfg(feature = "private-preview")]
     let cmd = {
@@ -355,7 +355,7 @@ pub fn ensure_endpoint(
     Ok((ep, launcher_str, started.elapsed().as_millis() as u64))
 }
 
-fn resolve_python_exe(
+pub(crate) fn resolve_python_exe(
     state: &SharedHarnessState,
     app_data_dir: &Path,
     home: &Path,

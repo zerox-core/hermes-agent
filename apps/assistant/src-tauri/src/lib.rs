@@ -1,3 +1,4 @@
+mod bot_homes;
 mod gateway_cache;
 mod hermes_harness;
 mod local_workspace;
@@ -543,6 +544,31 @@ fn write_soul_md(app: tauri::AppHandle, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn list_bot_homes(app: tauri::AppHandle) -> Result<Vec<bot_homes::BotHome>, String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    bot_homes::list(std::path::Path::new(&home))
+}
+
+#[tauri::command]
+fn create_bot_home(app: tauri::AppHandle, name: String) -> Result<(), String> {
+    let home = resolve_configured_hermes_home(&app)?;
+    bot_homes::create(std::path::Path::new(&home), &name)
+}
+
+#[tauri::command]
+async fn check_bot_home(
+    app: tauri::AppHandle, state: tauri::State<'_, SharedHarnessState>, name: String,
+) -> Result<bool, String> {
+    let dir = app.path().app_data_dir().map_err(|_| "应用目录不可用")?;
+    let (home, launcher) = hermes_harness::resolve_paths(state.inner(), &dir);
+    let (py, repo) = hermes_harness::resolve_python_exe(state.inner(), &dir, &home, &launcher)
+        .map_err(|_| "无法定位 Hermes 运行环境")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        bot_homes::check(&home, &name, &py, &repo)
+    }).await.map_err(|_| "检查未完成")?
+}
+
+#[tauri::command]
 fn list_local_memories(
     app: tauri::AppHandle,
     project_slug: Option<String>,
@@ -717,6 +743,9 @@ pub fn run() {
             harness_ws_disconnect,
             read_soul_md,
             write_soul_md,
+            list_bot_homes,
+            create_bot_home,
+            check_bot_home,
             list_local_memories,
             append_local_memory,
             list_archive_docs,

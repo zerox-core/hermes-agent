@@ -6,6 +6,8 @@ import { sanitizeForCloudMemory } from '../services/memory-sync'
 import type { AssistantSession, CloudEnvMode, HubConnectionConfig, MemoryItem, ProjectItem } from '../types/assistant'
 import iconMemory from '../assets/icons/icon-memory.webp'
 import { IconClose, IconCloud, IconFolder, IconMonitor, IconRefresh, IconSparkle } from './Icons'
+import { BotHomes } from './BotHomes'
+import { IconLayers } from './Icons'
 import './memory-panel.css'
 
 export interface MemoryContext {
@@ -22,7 +24,8 @@ export interface MemoryContext {
 const sections = [
   ['native', '本机记忆', IconMonitor],
   ['project', '项目笔记', IconFolder],
-  ['hub', '跨端收藏', IconCloud]
+  ['hub', '跨端收藏', IconCloud],
+  ['bots', 'Bot 档案', IconLayers]
 ] as const
 type Section = typeof sections[number][0]
 type Listing = { local: LocalMemoryEntry[]; cloud: MemoryItem[] }
@@ -44,7 +47,7 @@ export function MemoryPanel({ context, onClose }: { context: MemoryContext; onCl
         <button className={tab === id ? 'mem-tab active' : 'mem-tab'} type="button" key={id}
           aria-pressed={tab === id} onClick={() => select(id)}><Icon size={14} />{label}</button>)}
     </div>
-    <MemorySection key={scope} context={context} tab={tab} />
+    {tab === 'bots' ? <BotHomes key={scope} /> : <MemorySection key={scope} context={context} tab={tab} />}
   </>
 }
 
