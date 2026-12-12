@@ -105,7 +105,6 @@ export function App() {
   }, [store.setInspectorOpen, store.setSidebarOpen])
 
   const activeTasks = store.sessions.filter(s => s.status === 'running' || s.status === 'waiting')
-  const totalMemoryCount = store.localMemories.length > 0 ? store.localMemories.length : store.memories.length
   const shellStyle = {
     '--sidebar-w': `${sidebarWidth}px`,
     '--inspector-w': `${inspectorWidth}px`
@@ -279,7 +278,6 @@ export function App() {
           localBridgeEnabled={store.localBridgeEnabled}
           activeModelLabel={store.effectiveModel.model}
           persona={store.persona}
-          memoryCount={totalMemoryCount}
           nativeSkills={store.nativeSkills}
           skills={store.skills}
           permissions={store.permissions}
@@ -323,16 +321,7 @@ export function App() {
         activeSessionTitle={store.activeSession?.title ?? null}
         persona={store.persona}
         soulMd={store.soulMd}
-        memories={store.memories}
-        localMemories={store.localMemories}
-        activityCache={store.activityCache}
-        activityTtlHours={store.activityTtlHours}
-        onSetActivityTtlHours={store.setActivityTtlHours}
-        onPinActivityEntry={store.pinActivityEntry}
-        onRemoveActivityEntry={store.removeActivityEntry}
-        onSyncMemoriesNow={store.syncMemoriesNow}
-        projectCloudMemoryEnabled={store.currentProjectCloudMemoryEnabled}
-        onToggleProjectCloudMemory={store.toggleProjectCloudMemoryRecall}
+        memoryContext={store.memoryContext}
         gatewayConfig={store.gatewayConfig}
         cloudEnvMode={store.cloudEnvMode}
         sandboxHub={store.sandboxHub}
@@ -356,8 +345,6 @@ export function App() {
         onClose={() => setModal(null)}
         onSavePersona={store.savePersona}
         onSaveSoulMd={store.saveSoulMd}
-        onAppendLocalMemory={store.appendLocalMemory}
-        onArchiveMemory={store.archiveMemory}
         onSaveGatewayConfig={store.saveLocalGatewayConfig}
         onReconnectGateway={store.reconnectLocalGateway}
         onPickProjectFolder={store.pickProjectFolder}
@@ -382,7 +369,7 @@ export function App() {
         }}
       />
 
-      {store.toast && <div className="toast">{store.toast}</div>}
+      {modal !== 'memory' && store.toast && <div className="toast">{store.toast}</div>}
       <GlobalTooltip />
     </div>
   )

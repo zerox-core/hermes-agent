@@ -30,7 +30,6 @@ interface InspectorProps {
   localBridgeEnabled: boolean
   activeModelLabel: string
   persona: PersonaConfig
-  memoryCount: number
   nativeSkills: NativeSkillItem[]
   skills: Record<string, boolean>
   permissions: Record<string, boolean>
@@ -181,13 +180,12 @@ export function Inspector(props: InspectorProps) {
                   <div className="bento-card-top">
                     <img src={iconMemoryImg} alt="" className="bento-3d-icon" draggable={false} />
                     <span className="bento-meta-right">
-                      <span>{props.memoryCount}</span>
                       <IconChevronRight size={13} className="bento-chevron" />
                     </span>
                   </div>
                   <div>
                     <div className="bento-title">记忆</div>
-                    <div className="bento-sub">全局与项目记忆</div>
+                    <div className="bento-sub">本机 · 项目 · 收藏</div>
                   </div>
                 </button>
                 <button className="bento-card glow-teal" onClick={props.onOpenModelManager} type="button">
@@ -433,7 +431,6 @@ export function Inspector(props: InspectorProps) {
                 ['localBridge', '允许云端调度本机 (Local Bridge)', '桌面端在线时作为执行节点，响应飞书/手机的本机指令'],
                 ['webSearch', '免 Key 联网检索兜底', '直写网关 config.yaml (web.keyless_rescue)'],
                 ['yoloMode', '本会话免审批 (YOLO)', '关闭时涉及本机命令/写文件均先弹窗确认'],
-                ['crossMemory', '记忆自动同步准备', '正式版连接云端后自动同步正常记忆']
               ].map(([key, title, desc]) => (
                 <div key={key} className="perm-row">
                   <div><div style={{ fontWeight: 500 }}>{title}</div><div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>{desc}</div></div>

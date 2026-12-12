@@ -1,0 +1,67 @@
+.memory-modal {
+  width: min(560px, calc(100vw - 32px));
+  max-height: min(84vh, 720px);
+}
+.memory-modal .mem-title { letter-spacing: 0; }
+.memory-modal .mem-header .icon-sq-btn { background: var(--bg-panel); color: var(--text-primary); }
+.memory-modal .mem-header .icon-sq-btn:hover { background: var(--bg-card-hover); }
+.memory-modal .mem-tab:not(.active) { color: var(--text-secondary); }
+.private-memory {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.private-memory header, .private-memory footer, .private-memory summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.private-memory header, .private-memory summary { justify-content: space-between; }
+.private-memory header { padding: 4px 0 14px; }
+.private-memory header strong { font-size: 14px; }
+.private-memory p { margin: 0; white-space: pre-wrap; }
+.private-memory header p, .private-memory footer, .private-memory summary span + span,
+.private-memory small, .private-memory [role="status"] {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.private-memory .mem-feed { min-height: 104px; max-height: 36vh; padding: 0; }
+.private-memory details, .private-memory article {
+  border-top: 1px solid var(--border-subtle);
+  padding: 13px 0;
+}
+.private-memory summary { cursor: pointer; }
+.private-memory summary span:first-child { flex: 1; }
+.private-memory summary small { margin-left: 10px; }
+.private-memory summary::after { content: '›'; font-size: 18px; color: var(--text-secondary); }
+.private-memory details[open] summary::after { transform: rotate(90deg); }
+.private-memory details p { padding: 10px 0; }
+.private-memory footer { margin-top: 8px; }
+.private-memory footer span { margin-right: auto; }
+.private-memory button { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.private-memory button:not(.mem-composer-submit):hover { color: var(--text-primary); }
+.private-memory button:disabled { opacity: .5; cursor: default; }
+.private-compose { padding-top: 12px; }
+.private-compose textarea {
+  display: block;
+  resize: vertical;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-chat);
+  font: inherit;
+  color: inherit;
+}
+.private-compose p { max-height: 90px; overflow: auto; }
+.private-memory .mem-composer-submit { margin-left: auto; }
+.memory-modal :focus-visible { outline: 2px solid var(--accent-blue-ring); outline-offset: -2px; }
+@media (max-width: 480px) {
+  .memory-modal { padding: 16px; }
+  .memory-modal .mem-tabs { justify-content: space-between; gap: 4px; }
+  .memory-modal .mem-tab { gap: 4px; font-size: 12px; }
+}

@@ -85,52 +85,38 @@ pub fn write_soul_md(hermes_home: &str, content: &str) -> Result<(), String> {
     fs::write(&p, content).map_err(|e| format!("Failed to write SOUL.md: {e}"))
 }
 
+fn project_file(id: &str) -> Result<String, String> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err("请选择有效项目".into());
+    }
+    Ok(format!("{id}.md"))
+}
+
 pub fn list_memories(hermes_home: &str, project_slug: Option<&str>) -> Result<Vec<LocalMemoryEntry>, String> {
     let mem_root = PathBuf::from(hermes_home).join("memories");
-    fs::create_dir_all(&mem_root).map_err(|e| e.to_string())?;
-
     let mut out = Vec::new();
-
-    if let Ok(rd) = fs::read_dir(&mem_root) {
-        for entry in rd.flatten() {
-            let path = entry.path();
-            if path.is_file() {
-                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-                if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt") {
-                    let title = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("memory.md")
-                        .to_string();
-                    let content = fs::read_to_string(&path).unwrap_or_default();
-                    out.push(LocalMemoryEntry {
-                        id: format!("global:{title}"),
-                        scope: "global".to_string(),
-                        title,
-                        content,
-                        path: path.to_string_lossy().to_string(),
-                        updated_at: modified_epoch(&path),
-                    });
-                }
-            }
-        }
-    }
-
-    if let Some(slug) = project_slug.filter(|s| !s.trim().is_empty()) {
-        let safe = sanitize_slug(slug);
-        let proj_dir = mem_root.join("projects");
-        let _ = fs::create_dir_all(&proj_dir);
-        let proj_file = proj_dir.join(format!("{safe}.md"));
-        if proj_file.exists() {
-            let content = fs::read_to_string(&proj_file).unwrap_or_default();
-            out.push(LocalMemoryEntry {
-                id: format!("project:{safe}"),
-                scope: "project".to_string(),
-                title: format!("{safe}.md"),
-                content,
-                path: proj_file.to_string_lossy().to_string(),
-                updated_at: modified_epoch(&proj_file),
-            });
+    let mut read = |path: PathBuf, scope: &str, title: String| -> Result<(), String> {
+        let content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) => return Err(err.to_string()),
+        };
+        out.push(LocalMemoryEntry {
+            id: format!("{scope}:{title}"),
+            scope: scope.to_string(),
+            title,
+            content,
+            path: path.to_string_lossy().to_string(),
+            updated_at: modified_epoch(&path),
+        });
+        Ok(())
+    };
+    if let Some(slug) = project_slug {
+        let title = project_file(slug)?;
+        read(mem_root.join("projects").join(&title), "project", title)?;
+    } else {
+        for name in ["USER.md", "MEMORY.md"] {
+            read(mem_root.join(name), "global", name.into())?;
         }
     }
 
@@ -145,18 +131,18 @@ pub fn append_memory(
     note: &str,
 ) -> Result<LocalMemoryEntry, String> {
     let mem_root = PathBuf::from(hermes_home).join("memories");
-    fs::create_dir_all(&mem_root).map_err(|e| e.to_string())?;
-
-    let target = if scope == "project" {
-        let safe = sanitize_slug(project_slug.unwrap_or("default"));
-        let proj_dir = mem_root.join("projects");
-        fs::create_dir_all(&proj_dir).map_err(|e| e.to_string())?;
-        proj_dir.join(format!("{safe}.md"))
-    } else {
-        mem_root.join("MEMORY.md")
+    if scope != "project" || note.trim().is_empty() {
+        return Err("仅允许追加非空的项目笔记".into());
+    }
+    let file = project_file(project_slug.unwrap_or_default())?;
+    let proj_dir = mem_root.join("projects");
+    fs::create_dir_all(&proj_dir).map_err(|e| e.to_string())?;
+    let target = proj_dir.join(file);
+    let existing = match fs::read_to_string(&target) {
+        Ok(content) => content,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err.to_string()),
     };
-
-    let existing = fs::read_to_string(&target).unwrap_or_default();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -278,4 +264,44 @@ pub fn save_projects(hermes_home: &str, projects: Vec<ProjectEntry>) -> Result<V
     let raw = serde_json::to_string_pretty(&projects).map_err(|e| e.to_string())?;
     fs::write(&p, raw).map_err(|e| format!("Failed to write assistant_projects.json: {e}"))?;
     Ok(projects)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn native_read_is_scoped_and_read_only() {
+        let dir = std::env::temp_dir().join(format!("hermes-private-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let home = dir.to_str().unwrap();
+        let mem = dir.join("memories");
+        assert!(list_memories(home, None).unwrap().is_empty());
+        assert!(!mem.exists());
+        fs::create_dir(&mem).unwrap();
+        for title in ["USER.md", "MEMORY.md", "notes.txt", "other.md"] {
+            fs::write(mem.join(title), title).unwrap();
+        }
+        let rows = list_memories(home, None).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|r| r.title == "USER.md" || r.title == "MEMORY.md"));
+        assert!(append_memory(home, "global", None, "wrong").is_err());
+        assert_eq!(fs::read_to_string(mem.join("MEMORY.md")).unwrap(), "MEMORY.md");
+        append_memory(home, "project", Some("p_1"), "only one").unwrap();
+        assert!(list_memories(home, Some("p_2")).unwrap().is_empty());
+        let rows = list_memories(home, Some("p_1")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].content.contains("only one"));
+        fs::write(mem.join("projects/p_1.md"), [255]).unwrap();
+        assert!(append_memory(home, "project", Some("p_1"), "new").is_err());
+        assert_eq!(fs::read(mem.join("projects/p_1.md")).unwrap(), vec![255]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn projects_require_an_unambiguous_id() {
+        for id in ["", "..", "a/b", "a b", "a.b", &"a".repeat(65)] {
+            assert!(project_file(id).is_err());
+        }
+    }
 }

@@ -9,7 +9,6 @@ import {
   type GatewayStatusInfo,
   type HarnessWsEvent,
   HermesHarnessClient,
-  type LocalMemoryEntry,
   mapNativeSourceToChannel,
   type McpServerInfo,
   type MessagingPlatformInfo,
@@ -17,16 +16,7 @@ import {
   type NativeSkillItem,
   type ReasoningEffort
 } from '../services/hermes-harness'
-import {
-  type ActivityCacheEntry,
-  distillProjectActivity,
-  loadActivityCache,
-  loadActivityTtlHours,
-  partitionExpiredAndActive,
-  sanitizeForCloudMemory,
-  saveActivityCache,
-  saveActivityTtlHours
-} from '../services/memory-sync'
+import { canAccessHub, projectForSession } from '../services/private-memory'
 import { AssistantTransport } from '../services/transport'
 import type {
   AssistantSession,
@@ -39,7 +29,6 @@ import type {
   HubConnectionConfig,
   HubTestResult,
   LeaseSnapshot,
-  MemoryItem,
   ModelOption,
   PersonaConfig,
   ProjectItem,
@@ -61,12 +50,6 @@ const INITIAL_TODAY: TodayTask[] = [
   { id: 't1', text: '09:30 简报已发', done: true, sessionId: 'main' },
   { id: 't2', text: '14:00 桌面端评审', done: false, sessionId: 'main' },
   { id: 't3', text: '18:00 提醒 · 备份', done: false, sessionId: 'main' }
-]
-
-const INITIAL_MEMORIES: MemoryItem[] = [
-  { id: 'm1', source: 'Android', time: '昨晚 22:18', text: '想要一个轻量、低占用的通用个人助手，不拿它做重度编程 IDE。' },
-  { id: 'm2', source: '飞书', time: '今天 09:30', text: '每日简报按 08:00 生成草稿，需审批后再推送飞书。' },
-  { id: 'm3', source: '桌面', time: '昨天 16:40', text: '仓库只保留 origin（zerox-core），不加回官方 upstream。' }
 ]
 
 const PINNED_MAIN_SESSION: AssistantSession = {
@@ -107,7 +90,6 @@ const transport = new AssistantTransport()
 const harness = new HermesHarnessClient()
 const SESSION_MODELS_STORAGE_KEY = 'hermes_assistant_session_models_v1'
 const SESSION_REASONING_STORAGE_KEY = 'hermes_assistant_session_reasoning_v1'
-const PROJECT_CLOUD_MEM_KEY = 'hermes_assistant_project_cloud_mem_v1'
 const CLOUD_ENV_MODE_KEY = 'hermes_assistant_cloud_env_mode_v1'
 const SANDBOX_HUB_KEY = 'hermes_assistant_sandbox_hub_v1'
 const PROJECTS_PREVIEW_KEY = 'hermes_assistant_projects_preview_v1'
@@ -169,25 +151,6 @@ function loadPreviewProjects(): ProjectItem[] {
     return Array.isArray(parsed) ? parsed : []
   } catch {
     return []
-  }
-}
-
-function loadProjectCloudMemPrefs(): Record<string, boolean> {
-  try {
-    const raw = window.localStorage.getItem(PROJECT_CLOUD_MEM_KEY)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as Record<string, boolean>
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch {
-    return {}
-  }
-}
-
-function saveProjectCloudMemPrefs(map: Record<string, boolean>): void {
-  try {
-    window.localStorage.setItem(PROJECT_CLOUD_MEM_KEY, JSON.stringify(map))
-  } catch {
-    // ignore storage errors
   }
 }
 
@@ -258,15 +221,11 @@ export function useAssistantStore() {
   const [rawGatewayConfig, setRawGatewayConfig] = useState<Record<string, unknown>>({})
   const [cronJobs, setCronJobs] = useState<NativeCronJob[]>([])
   const [soulMd, setSoulMd] = useState('')
-  const [localMemories, setLocalMemories] = useState<LocalMemoryEntry[]>([])
   const [nativeSkills, setNativeSkills] = useState<NativeSkillItem[]>([])
   const [archiveDocs, setArchiveDocs] = useState<ArchiveDocEntry[]>([])
   const [activeDocName, setActiveDocName] = useState('每日复盘.md')
   const [activeDocContent, setActiveDocContent] = useState('# 每日复盘\n\n在右侧资料库可随时新建、编辑、预览 Markdown 与 HTML 报告。')
   const [minimizeToTray, setMinimizeToTrayState] = useState(true)
-  const [projectCloudMemPrefs, setProjectCloudMemPrefs] = useState<Record<string, boolean>>(() =>
-    loadProjectCloudMemPrefs()
-  )
   const [gatewayConfig, setGatewayConfig] = useState<{
     hermesHome: string
     launcherPath: string
@@ -286,11 +245,6 @@ export function useAssistantStore() {
   const [sandboxHub, setSandboxHubState] = useState<{ baseUrl: string; namespace: string }>(() => loadSandboxHub())
   const [localBridgeEnabled, setLocalBridgeEnabled] = useState(true)
   const [autoLocalRoute, setAutoLocalRouteState] = useState<boolean>(() => loadAutoLocalRoute())
-  const [activityCache, setActivityCacheState] = useState<ActivityCacheEntry[]>(() => loadActivityCache())
-  const [activityTtlHours, setActivityTtlHoursState] = useState<number>(() => loadActivityTtlHours())
-  const activityCacheRef = useRef<ActivityCacheEntry[]>(activityCache)
-  const sessionsRef = useRef<AssistantSession[]>([])
-  const onLocalTurnCompletedRef = useRef<((uiId: string) => void) | null>(null)
   const [rightMode, setRightMode] = useState<RightPanelMode>('assistant')
   const [assistantTab, setAssistantTab] = useState<AssistantTab>('identity')
   const [workbenchTab, setWorkbenchTab] = useState<WorkbenchTab>('files')
@@ -300,11 +254,10 @@ export function useAssistantStore() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [sessions, setSessions] = useState<AssistantSession[]>(() => (harness.isAvailable() ? [PINNED_MAIN_SESSION] : DEMO_SESSIONS))
   const [todayTasks, setTodayTasks] = useState<TodayTask[]>(() => (harness.isAvailable() ? [] : INITIAL_TODAY))
-  const [memories, setMemories] = useState<MemoryItem[]>(() => (harness.isAvailable() ? [] : INITIAL_MEMORIES))
   const [persona, setPersona] = useState<PersonaConfig>({
     name: 'Hermes · 个人助理',
     shortName: 'Hermes',
-    tone: '简洁、直接、主动梳理重点，跨端记忆自动衔接',
+    tone: '简洁、直接、主动梳理重点，仅在明确要求时接续其他设备的话题',
     boundary: '默认不执行破坏性本机操作，涉及发送与删除先确认'
   })
   const [skills, setSkills] = useState<Record<string, boolean>>({
@@ -316,10 +269,10 @@ export function useAssistantStore() {
   const [permissions, setPermissions] = useState<Record<string, boolean>>({
     localBridge: true,
     webSearch: true,
-    crossMemory: true,
     yoloMode: false
   })
   const [outlineDoc, setOutlineDoc] = useState('# 项目大纲\n\n原生 Hermes Harness 已接通。')
+  const [revision, bumpRevision] = useState(0)
   const [hubConfig, setHubConfig] = useState<HubConnectionConfig>({
     baseUrl: '',
     configured: false,
@@ -651,9 +604,6 @@ export function useAssistantStore() {
             return { ...s, status: 'idle', subtitle: '刚刚', messages: msgs }
           })
         )
-        window.setTimeout(() => {
-          onLocalTurnCompletedRef.current?.(uiId)
-        }, 250)
         // Drain next queued message for this session if any
         const pendingQueue = queuedMessagesRef.current[uiId] ?? []
         if (pendingQueue.length > 0 && sendDirectRef.current) {
@@ -707,11 +657,10 @@ export function useAssistantStore() {
             }
           }
         }
-        const [modelInfo, modelFetchRes, loadedSoul, loadedMems, loadedSkills, loadedDocs, loadedCron, loadedProjects, loadedCfg, loadedEps] = await Promise.all([
+        const [modelInfo, modelFetchRes, loadedSoul, loadedSkills, loadedDocs, loadedCron, loadedProjects, loadedCfg, loadedEps] = await Promise.all([
           harness.getModelInfo().catch(() => null),
           fetchModelsWithRetry(),
           harness.readSoulMd().catch(() => ''),
-          harness.listLocalMemories(null).catch(() => []),
           harness.listSkills().catch(() => []),
           harness.listArchiveDocs().catch(() => []),
           harness.listCronJobs().catch(() => []),
@@ -722,7 +671,6 @@ export function useAssistantStore() {
         ])
         const modelOpts = modelFetchRes.opts
         if (loadedSoul) setSoulMd(loadedSoul)
-        if (Array.isArray(loadedMems)) setLocalMemories(loadedMems)
         if (Array.isArray(loadedSkills)) setNativeSkills(loadedSkills)
         if (Array.isArray(loadedProjects)) setProjects(loadedProjects)
         if (loadedCfg && typeof loadedCfg === 'object') {
@@ -783,19 +731,15 @@ export function useAssistantStore() {
   }, [notify, refreshNativeSessions])
 
   useEffect(() => {
+    let active = true
     void transport.hub.getConnection().then(cfg => {
-      setHubConfig(cfg)
-      if (cfg.configured) {
-        void transport.hub.getLeaseStatus('main').then(setLease)
-        void transport.hub.listMemories().then(list => {
-          if (list && list.length > 0) setMemories(list)
-        })
-      }
-    })
-  }, [])
+      if (active) setHubConfig(cfg)
+    }).catch(() => { if (active) notify('无法读取 Hub 连接') })
+    return () => { active = false }
+  }, [notify])
 
   useEffect(() => {
-    if (!hubConfig.configured || cloudEnvMode === 'local_only') return
+    if (!canAccessHub(cloudEnvMode, hubConfig)) return
     void transport.hub.getLeaseStatus('main').then(setLease).catch(() => undefined)
     const intervalMs = Math.max(12_000, (lease.heartbeatSeconds ?? 15) * 1000)
     const timer = window.setInterval(() => {
@@ -809,199 +753,16 @@ export function useAssistantStore() {
       }
     }, intervalMs)
     return () => window.clearInterval(timer)
-  }, [hubConfig.configured, cloudEnvMode, lease.heldByMe, lease.leaseId, lease.heartbeatSeconds])
+  }, [hubConfig, cloudEnvMode, lease.heldByMe, lease.leaseId, lease.heartbeatSeconds])
 
-  useEffect(() => {
-    sessionsRef.current = sessions
-  }, [sessions])
-
-  const updateActivityCache = useCallback((updater: (prev: ActivityCacheEntry[]) => ActivityCacheEntry[]) => {
-    setActivityCacheState(prev => {
-      const next = updater(prev)
-      activityCacheRef.current = next
-      saveActivityCache(next)
-      return next
-    })
-  }, [])
-
-  const syncActivityEntryToCloud = useCallback(
-    async (entry: ActivityCacheEntry) => {
-      const canSync =
-        cloudEnvMode !== 'local_only' &&
-        hubConfig.configured &&
-        permissions.crossMemory !== false &&
-        (entry.pinned || activityTtlHours > 0)
-      if (!canSync) return false
-      const prefix = cloudEnvMode === 'sandbox' ? `[${sandboxHub.namespace}] ` : ''
-      const titleTag = entry.pinned
-        ? `[project:${entry.projectName}] ${entry.title}`
-        : `[项目动态:${entry.projectName}] ${entry.title}`
-      const res = await transport.hub.saveMemory({
-        scope: 'project',
-        projectSlug: entry.projectSlug,
-        kind: 'note',
-        title: `${prefix}${titleTag}`,
-        content: sanitizeForCloudMemory(entry.summary),
-        clientId: entry.clientId,
-        source: 'desktop'
-      })
-      if (res.ok) {
-        updateActivityCache(prev =>
-          prev.map(item =>
-            item.id === entry.id
-              ? { ...item, hubEntryId: res.entryId ?? item.hubEntryId, syncStatus: 'synced' }
-              : item
-          )
-        )
-        return true
-      }
-      return false
-    },
-    [activityTtlHours, cloudEnvMode, hubConfig.configured, permissions.crossMemory, sandboxHub.namespace, updateActivityCache]
-  )
-
-  const runMemorySyncCycle = useCallback(
-    async (silent = true) => {
-      // 1. Sweep expired / overflow unpinned temporary activities
-      const { active, expired } = partitionExpiredAndActive(activityCacheRef.current)
-      if (expired.length > 0) {
-        updateActivityCache(() => active)
-        if (cloudEnvMode !== 'local_only' && hubConfig.configured) {
-          for (const ex of expired) {
-            if (ex.hubEntryId) {
-              void transport.hub.archiveMemory(ex.hubEntryId).catch(() => undefined)
-            }
-          }
-        }
-      }
-
-      if (cloudEnvMode === 'local_only' || !hubConfig.configured) {
-        if (!silent) notify('当前为开发隔离或未配置云端 Hub，仅保留本地记忆')
-        return
-      }
-
-      // 2. Retry pending activity uploads
-      if (permissions.crossMemory !== false && activityTtlHours > 0) {
-        const pendings = active.filter(item => item.syncStatus === 'pending')
-        for (const item of pendings) {
-          await syncActivityEntryToCloud(item)
-        }
-      }
-
-      // 3. Pull latest L1 / cross-device memories from Cloud Hub
-      const cloudList = await transport.hub.listMemories(50)
-      if (cloudList) {
-        setMemories(cloudList)
-      }
-      if (!silent) {
-        notify('已与云端 Hub 完成记忆双向同步与过期清理')
-      }
-    },
-    [activityTtlHours, cloudEnvMode, hubConfig.configured, notify, permissions.crossMemory, syncActivityEntryToCloud, updateActivityCache]
-  )
-
-  useEffect(() => {
-    void runMemorySyncCycle(true)
-    if (cloudEnvMode === 'local_only' || !hubConfig.configured) return
-    const timer = window.setInterval(() => {
-      void runMemorySyncCycle(true)
-    }, 60_000)
-    return () => window.clearInterval(timer)
-  }, [cloudEnvMode, hubConfig.configured, runMemorySyncCycle])
-
-  useEffect(() => {
-    onLocalTurnCompletedRef.current = (uiId: string) => {
-      const s = sessionsRef.current.find(item => item.id === uiId)
-      if (!s || s.id === 'main') return
-      const msgs = s.messages
-      const lastAssistant = [...msgs].reverse().find(m => m.role === 'assistant' && !m.error && !m.isSystemNotice)
-      const lastUser = [...msgs].reverse().find(m => m.role === 'user')
-      if (!lastAssistant) return
-      const assistantText = [lastAssistant.text, lastAssistant.intro, lastAssistant.note].filter(Boolean).join('\n')
-      const userText = lastUser?.text ?? ''
-      const matchedProject = projects.find(
-        p => (s.cwd && p.path.toLowerCase() === s.cwd.toLowerCase()) || p.name === s.group
-      )
-      const projectName = matchedProject?.name ?? s.group ?? '本地项目'
-      const projectSlug = matchedProject?.id ?? s.group ?? s.id
-      const entry = distillProjectActivity({
-        projectSlug,
-        projectName,
-        sessionId: s.id,
-        sessionTitle: s.title,
-        userText,
-        assistantText,
-        toolCount: lastAssistant.tools?.length ?? 0,
-        ttlHours: activityTtlHours > 0 ? activityTtlHours : 72
-      })
-      if (!entry) return
-      if (activityCacheRef.current.some(item => item.clientId === entry.clientId)) return
-
-      const canUpload =
-        cloudEnvMode !== 'local_only' &&
-        hubConfig.configured &&
-        permissions.crossMemory !== false &&
-        activityTtlHours > 0
-      const initialEntry: ActivityCacheEntry = {
-        ...entry,
-        syncStatus: canUpload ? 'pending' : 'local_only'
-      }
-      updateActivityCache(prev => {
-        const { active } = partitionExpiredAndActive([initialEntry, ...prev])
-        return active
-      })
-      if (canUpload) {
-        void syncActivityEntryToCloud(initialEntry)
-      }
-    }
-  }, [activityTtlHours, cloudEnvMode, hubConfig.configured, permissions.crossMemory, projects, syncActivityEntryToCloud, updateActivityCache])
-
-  const setActivityTtlHours = useCallback(
-    (hours: number) => {
-      setActivityTtlHoursState(hours)
-      saveActivityTtlHours(hours)
-      notify(hours === 0 ? '已关闭本地项目动态自动上传云端' : `项目动态云端缓存时效已设为 ${hours === 168 ? '7 天' : `${hours} 小时`}`)
-    },
-    [notify]
-  )
-
-  const pinActivityEntry = useCallback(
-    async (id: string) => {
-      const target = activityCacheRef.current.find(item => item.id === id)
-      if (!target) return
-      const nextPinned = !target.pinned
-      const updated: ActivityCacheEntry = { ...target, pinned: nextPinned }
-      updateActivityCache(prev => prev.map(item => (item.id === id ? updated : item)))
-      if (nextPinned && target.syncStatus !== 'synced') {
-        await syncActivityEntryToCloud(updated)
-      }
-      notify(nextPinned ? '已固化为长期记忆（不再自动过期）' : '已恢复为临时缓存（到期自动归档）')
-    },
-    [notify, syncActivityEntryToCloud, updateActivityCache]
-  )
-
-  const removeActivityEntry = useCallback(
-    async (id: string) => {
-      const target = activityCacheRef.current.find(item => item.id === id)
-      updateActivityCache(prev => prev.filter(item => item.id !== id))
-      if (target?.hubEntryId && cloudEnvMode !== 'local_only' && hubConfig.configured) {
-        void transport.hub.archiveMemory(target.hubEntryId).catch(() => undefined)
-      }
-      notify('已移除该条项目动态缓存')
-    },
-    [cloudEnvMode, hubConfig.configured, notify, updateActivityCache]
-  )
 
   const activeSession = useMemo(
     () => sessions.find(s => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId]
   )
 
-  useEffect(() => {
-    if (!harness.isAvailable()) return
-    const slug = activeSession && activeSession.id !== 'main' ? activeSession.group || activeSession.id : null
-    void harness.listLocalMemories(slug).then(setLocalMemories).catch(() => undefined)
-  }, [activeSession])
+  const memoryProject = projectForSession(activeSession, projects, draftProjectId)
+
 
   const isProjectBoundSession = useMemo(() => {
     if (!activeSession) return draftProjectId !== null
@@ -1076,7 +837,7 @@ export function useAssistantStore() {
   const switchEndpointIntent = useCallback(
     (target: EndpointKind) => {
       if (isProjectBoundSession && target === 'cloud') {
-        notify('项目工作区已绑定本机目录，固定本地执行（云端记忆可在右侧记忆面板联动）')
+        notify('项目工作区已绑定本机目录，项目笔记仅保存在本机')
         return
       }
       if (!activeSession) {
@@ -1366,7 +1127,7 @@ export function useAssistantStore() {
         notify('当前为「开发隔离」模式，已阻止发往云端（请在「双端与网关」切到测试沙盒或生产环境）')
         return
       }
-      if (activeEndpoint === 'cloud' && !hubConfig.configured) {
+      if (activeEndpoint === 'cloud' && !canAccessHub(cloudEnvMode, hubConfig)) {
         notify('尚未配置云端 Hub 地址与 Token，请先在「双端与网关」中完成连接配置')
         return
       }
@@ -1468,7 +1229,7 @@ export function useAssistantStore() {
         setStreamingSessionId(null)
       }
     },
-    [activeSession, activeEndpoint, autoLocalRoute, cloudEnvMode, draftModelOverride, draftProjectId, draftReasoningOverride, hubConfig.configured, lease, notify, projects, sendDirectToSession, sessionModelOverrides, sessionReasoningOverrides, streamingSessionId]
+    [activeSession, activeEndpoint, autoLocalRoute, cloudEnvMode, draftModelOverride, draftProjectId, draftReasoningOverride, hubConfig, lease, notify, projects, sendDirectToSession, sessionModelOverrides, sessionReasoningOverrides, streamingSessionId]
   )
 
   const removeQueuedMessage = useCallback((sessionId: string, itemId: string) => {
@@ -1725,6 +1486,7 @@ export function useAssistantStore() {
   )
 
   const takeoverCloudLease = useCallback(async () => {
+    if (!canAccessHub(cloudEnvMode, hubConfig)) return notify('当前环境没有可接管的 Hub')
     try {
       const res = await transport.hub.requestHandover('main')
       if (res.lease) setLease(res.lease)
@@ -1736,13 +1498,12 @@ export function useAssistantStore() {
     } catch (err) {
       notify(`租约接管失败：${err instanceof Error ? err.message : String(err)}`)
     }
-  }, [notify])
+  }, [notify, cloudEnvMode, hubConfig])
 
   const testHubConnection = useCallback(
     async (input?: { baseUrl?: string; token?: string }): Promise<HubTestResult> => {
       const res = await transport.hub.testConnection(input)
       if (res.authenticated) {
-        void transport.hub.getLeaseStatus('main').then(setLease).catch(() => undefined)
         notify(`云端 Hub 已连通（渠道：${res.channel ?? 'unknown'}）`)
       } else if (res.error) {
         notify(`云端 Hub 探测未通过：${res.error}`)
@@ -1755,20 +1516,26 @@ export function useAssistantStore() {
   const savePersona = useCallback(
     async (next: PersonaConfig) => {
       setPersona(next)
+      if (!canAccessHub(cloudEnvMode, hubConfig)) {
+        notify('人设已在本地更新')
+        return
+      }
       try {
         await transport.hub.savePersona(next)
         notify('人设已更新并同步至云端 Hub')
       } catch {
-        notify('人设已在本地更新')
+        notify('人设已在本地更新，Hub 保存失败')
       }
     },
-    [notify]
+    [notify, cloudEnvMode, hubConfig]
   )
+
 
   const saveHubConnection = useCallback(
     async (input: { baseUrl: string; token?: string; deviceName?: string }) => {
       const saved = await transport.hub.saveConnection(input)
       setHubConfig(saved)
+      bumpRevision(n => n + 1)
       notify(saved.configured ? 'Hub 连接已保存' : '已清除 Hub 配置')
     },
     [notify]
@@ -2214,64 +1981,6 @@ export function useAssistantStore() {
       }
     },
     [notify]
-  )
-
-  const currentProjectSlug = activeSession && activeSession.id !== 'main'
-    ? activeSession.group || activeSession.id
-    : 'main'
-  const currentProjectCloudMemoryEnabled = projectCloudMemPrefs[currentProjectSlug] !== false
-
-  const toggleProjectCloudMemoryRecall = useCallback(() => {
-    const nextVal = !currentProjectCloudMemoryEnabled
-    const next = { ...projectCloudMemPrefs, [currentProjectSlug]: nextVal }
-    setProjectCloudMemPrefs(next)
-    saveProjectCloudMemPrefs(next)
-    notify(nextVal ? `项目「${currentProjectSlug}」已开启调用云端记忆` : `项目「${currentProjectSlug}」已关闭调用云端记忆（正常记忆仍自动同步云端）`)
-  }, [currentProjectCloudMemoryEnabled, currentProjectSlug, notify, projectCloudMemPrefs])
-
-  const appendLocalMemory = useCallback(
-    async (scope: 'global' | 'project', note: string) => {
-      const slug = activeSession && activeSession.id !== 'main' ? activeSession.group || activeSession.id : 'main'
-      if (!harness.isAvailable()) {
-        setMemories(prev => [{ id: `m_${Date.now()}`, source: '桌面', time: '刚刚', text: note }, ...prev])
-        notify('已记录记忆')
-        return
-      }
-      try {
-        await harness.appendLocalMemory(scope, note, slug)
-        const refreshed = await harness.listLocalMemories(slug)
-        setLocalMemories(refreshed)
-        const allowCloudSync = cloudEnvMode !== 'local_only' && permissions.crossMemory !== false && hubConfig.configured
-        const safeNote = sanitizeForCloudMemory(note)
-        const saveRes = allowCloudSync
-          ? await transport.hub.saveMemory({
-              content: cloudEnvMode === 'sandbox' ? `[${sandboxHub.namespace}] ${safeNote}` : safeNote,
-              scope,
-              projectSlug: scope === 'project' ? slug : null
-            })
-          : { ok: false, entryId: null }
-        const syncedCloud = saveRes.ok
-        if (syncedCloud) {
-          void transport.hub.listMemories(50).then(list => {
-            if (list) setMemories(list)
-          })
-        }
-        notify(
-          cloudEnvMode === 'local_only'
-            ? `已写入本地 ${scope === 'global' ? 'L1 全局' : 'L2 项目'}记忆（当前为本地开发模式，未触碰生产云端）`
-            : scope === 'global'
-              ? syncedCloud
-                ? `已写入 L1 全局记忆并同步至${cloudEnvMode === 'sandbox' ? '测试沙盒' : '云端 Hub'}`
-                : '已写入 L1 全局记忆（配置 Hub 后将自动同步）'
-              : syncedCloud
-                ? `已写入 L2 项目记忆并备份至${cloudEnvMode === 'sandbox' ? '测试沙盒' : '云端 Hub'}`
-                : '已写入 L2 当前项目记忆'
-        )
-      } catch (err) {
-        notify(`写入记忆失败：${err instanceof Error ? err.message : String(err)}`)
-      }
-    },
-    [activeSession, cloudEnvMode, hubConfig.configured, notify, permissions.crossMemory, sandboxHub.namespace]
   )
 
   const toggleNativeSkill = useCallback(
@@ -2750,10 +2459,6 @@ export function useAssistantStore() {
         notify(nextVal ? '已挂载云端会话本机桥接（跨端会话可按需调用本机文件/工具）' : '已关闭云端会话本机桥接')
         return
       }
-      if (k === 'crossMemory') {
-        notify(nextVal ? '已开启正常记忆自动同步云端' : '已暂停记忆自动同步云端（仅存本机）')
-        return
-      }
       if (k === 'webSearch' && harness.isAvailable()) {
         try {
           const current = await harness.getGatewayConfig().catch(() => rawGatewayConfig)
@@ -2905,10 +2610,8 @@ export function useAssistantStore() {
     toggleCronJob,
     soulMd,
     saveSoulMd,
-    localMemories,
-    appendLocalMemory,
-    currentProjectCloudMemoryEnabled,
-    toggleProjectCloudMemoryRecall,
+    memoryContext: { project: memoryProject, session: activeSession, home: gatewayConfig.hermesHome,
+      revision, harness, hub: transport.hub, connection: hubConfig, mode: cloudEnvMode },
     nativeSkills,
     toggleNativeSkill,
     getNativeSkillContent,
@@ -2959,20 +2662,6 @@ export function useAssistantStore() {
     todayTasks,
     toggleTodayTask: (id: string) =>
       setTodayTasks(prev => prev.map(t => (t.id === id ? { ...t, done: !t.done } : t))),
-    memories,
-    activityCache,
-    activityTtlHours,
-    setActivityTtlHours,
-    pinActivityEntry,
-    removeActivityEntry,
-    syncMemoriesNow: () => runMemorySyncCycle(false),
-    archiveMemory: (id: string) => {
-      setMemories(prev => prev.filter(m => m.id !== id))
-      if (cloudEnvMode !== 'local_only' && hubConfig.configured) {
-        void transport.hub.archiveMemory(id).catch(() => undefined)
-      }
-      notify('已归档该条记忆')
-    },
     persona,
     savePersona,
     skills,

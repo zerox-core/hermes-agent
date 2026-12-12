@@ -4,27 +4,20 @@ import type {
   CustomEndpointPayload,
   CustomEndpointRecord,
   GatewayStatusInfo,
-  LocalMemoryEntry,
   McpServerInfo,
   MessagingPlatformInfo,
   NativeSkillItem
 } from '../services/hermes-harness'
-import {
-  ACTIVITY_TTL_OPTIONS,
-  type ActivityCacheEntry,
-  formatActivityClock,
-  formatRemainingTtl
-} from '../services/memory-sync'
+import { TEST_HUB } from '../services/private-memory'
+import { MemoryPanel, type MemoryContext } from './MemoryPanel'
 import type {
   CloudEnvMode,
   HubConnectionConfig,
   HubTestResult,
-  MemoryItem,
   PersonaConfig,
   ProjectItem
 } from '../types/assistant'
-import iconMemoryImg from '../assets/icons/icon-memory.webp'
-import { IconBlocks, IconClock, IconClose, IconCloud, IconFolder, IconMonitor, IconPlug, IconRefresh, IconSearch, IconSliders, IconSparkle } from './Icons'
+import { IconBlocks, IconClock, IconCloud, IconFolder, IconMonitor, IconPlug, IconRefresh, IconSearch, IconSliders, IconSparkle } from './Icons'
 
 export type ActiveModal = 'persona' | 'memory' | 'command' | 'settings' | 'skill' | 'project' | null
 export type ControlCenterTab = 'providers' | 'capabilities' | 'advanced'
@@ -45,16 +38,7 @@ interface ModalsProps {
   activeSessionTitle: string | null
   persona: PersonaConfig
   soulMd: string
-  memories: MemoryItem[]
-  localMemories: LocalMemoryEntry[]
-  activityCache: ActivityCacheEntry[]
-  activityTtlHours: number
-  onSetActivityTtlHours: (hours: number) => void
-  onPinActivityEntry: (id: string) => Promise<void>
-  onRemoveActivityEntry: (id: string) => Promise<void>
-  onSyncMemoriesNow: () => Promise<void>
-  projectCloudMemoryEnabled: boolean
-  onToggleProjectCloudMemory: () => void
+  memoryContext: MemoryContext
   gatewayConfig: {
     hermesHome: string
     launcherPath: string
@@ -83,8 +67,6 @@ interface ModalsProps {
   onClose: () => void
   onSavePersona: (next: PersonaConfig) => Promise<void>
   onSaveSoulMd: (content: string) => Promise<void>
-  onAppendLocalMemory: (scope: 'global' | 'project', note: string) => Promise<void>
-  onArchiveMemory: (id: string) => void
   onSaveGatewayConfig: (hermesHome: string, launcherPath: string) => Promise<void>
   onReconnectGateway: () => Promise<void>
   onPickProjectFolder: (initialDir?: string | null) => Promise<string | null>
@@ -118,16 +100,13 @@ interface ModalsProps {
 
 export function Modals(props: ModalsProps) {
   const [tab, setTab] = useState<ControlCenterTab>(props.initialSettingsTab)
-  const [memoryScope, setMemoryScope] = useState<'global' | 'project' | 'activity'>('global')
 
   const [pName, setPName] = useState(props.persona.name)
   const [soulText, setSoulText] = useState(props.soulMd)
-  const [newMemoryNote, setNewMemoryNote] = useState('')
 
   // Project editor state
   const [projName, setProjName] = useState('')
   const [projPath, setProjPath] = useState('')
-  const [projCloudMem, setProjCloudMem] = useState(true)
   const [pickingFolder, setPickingFolder] = useState(false)
 
   useEffect(() => {
@@ -135,11 +114,9 @@ export function Modals(props: ModalsProps) {
     if (props.editingProject) {
       setProjName(props.editingProject.name)
       setProjPath(props.editingProject.path)
-      setProjCloudMem(props.editingProject.cloudMemoryEnabled)
     } else {
       setProjName('')
       setProjPath('')
-      setProjCloudMem(true)
     }
   }, [props.modal, props.editingProject])
 
@@ -178,13 +155,18 @@ export function Modals(props: ModalsProps) {
   const [gwHome, setGwHome] = useState(props.gatewayConfig.hermesHome)
   const [gwLauncher, setGwLauncher] = useState(props.gatewayConfig.launcherPath)
   const [gwSaving, setGwSaving] = useState(false)
-  const [hubUrl, setHubUrl] = useState(props.hubConfig.baseUrl || props.sandboxHub.baseUrl)
+  const [productionUrl, setHubUrl] = useState(props.hubConfig.baseUrl.startsWith('https://') ? props.hubConfig.baseUrl : '')
+  const hubUrl = props.cloudEnvMode === 'sandbox' ? TEST_HUB : productionUrl
   const [hubToken, setHubToken] = useState('')
   const [hubDevice, setHubDevice] = useState(props.hubConfig.deviceName || '桌面端')
   const [hubNamespace, setHubNamespace] = useState(props.sandboxHub.namespace || 'dev-test')
   const [hubSaving, setHubSaving] = useState(false)
   const [hubTesting, setHubTesting] = useState(false)
   const [hubTestResult, setHubTestResult] = useState<HubTestResult | null>(null)
+  useEffect(() => {
+    setHubTestResult(null)
+    setHubToken('')
+  }, [props.cloudEnvMode, hubUrl, props.modal])
 
   // Custom Provider form state
   const [editingEpId, setEditingEpId] = useState<string | undefined>(undefined)
@@ -442,13 +424,6 @@ export function Modals(props: ModalsProps) {
               onChange={e => setProjName(e.target.value)}
               placeholder="项目名称（选完文件夹后自动填充，也可自定义）"
             />
-            <div className="perm-row" style={{ padding: '6px 10px', borderRadius: 10, background: 'var(--bg-chat)', border: '1px solid var(--border-subtle)' }}>
-              <div>
-                <div style={{ fontWeight: 500, fontSize: 12.5 }}>允许该项目调用长期记忆</div>
-                <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>关闭后该项目仅读取本机项目记忆，互不干扰</div>
-              </div>
-              <button className={`switch ${projCloudMem ? 'on' : ''}`} onClick={() => setProjCloudMem(v => !v)} type="button" />
-            </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               <button className="btn-secondary" onClick={props.onClose} type="button">取消</button>
               <button
@@ -460,7 +435,7 @@ export function Modals(props: ModalsProps) {
                       id: props.editingProject?.id,
                       name: projName.trim(),
                       path: projPath.trim(),
-                      cloudMemoryEnabled: projCloudMem
+                      cloudMemoryEnabled: props.editingProject?.cloudMemoryEnabled ?? false
                     })
                     .then(() => props.onClose())
                 }}
@@ -585,266 +560,7 @@ export function Modals(props: ModalsProps) {
         )}
 
         {props.modal === 'memory' && (
-          <>
-            <div className="mem-header">
-              <div className="mem-title-group">
-                <img src={iconMemoryImg} alt="" className="mem-title-icon" draggable={false} />
-                <span className="mem-title">记忆</span>
-                <span className="mem-subtitle">云端跨端共享 · 本机项目隔离</span>
-              </div>
-              <div className="mem-header-actions">
-                <button
-                  className="mem-ghost-btn"
-                  onClick={() => void props.onSyncMemoriesNow()}
-                  data-tooltip="拉取云端全局记忆、补推待同步动态并清理过期临时缓存"
-                  type="button"
-                >
-                  <IconRefresh size={13} />
-                  <span>同步</span>
-                </button>
-                <button className="icon-sq-btn" onClick={props.onClose} type="button" aria-label="关闭">
-                  <IconClose size={14} />
-                </button>
-              </div>
-            </div>
-
-            <div className="mem-tabs" role="tablist">
-              <button
-                className={`mem-tab ${memoryScope === 'global' ? 'active' : ''}`}
-                onClick={() => setMemoryScope('global')}
-                type="button"
-                role="tab"
-                aria-selected={memoryScope === 'global'}
-              >
-                <span>全局记忆</span>
-                {props.memories.length > 0 && <span className="mem-tab-count">{props.memories.length}</span>}
-              </button>
-              <button
-                className={`mem-tab ${memoryScope === 'project' ? 'active' : ''}`}
-                onClick={() => setMemoryScope('project')}
-                type="button"
-                role="tab"
-                aria-selected={memoryScope === 'project'}
-              >
-                <span>当前项目</span>
-                {props.activeSessionTitle && (
-                  <span className="mem-tab-count" style={{ maxWidth: 88, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {props.activeSessionTitle}
-                  </span>
-                )}
-              </button>
-              <button
-                className={`mem-tab ${memoryScope === 'activity' ? 'active' : ''}`}
-                onClick={() => setMemoryScope('activity')}
-                type="button"
-                role="tab"
-                aria-selected={memoryScope === 'activity'}
-              >
-                <span>项目动态</span>
-                {props.activityCache.length > 0 && <span className="mem-tab-count">{props.activityCache.length}</span>}
-              </button>
-            </div>
-
-            {memoryScope === 'project' && (
-              <div className="mem-inline-bar">
-                <div>
-                  <div style={{ fontWeight: 500, fontSize: 12.5 }}>允许本项目读取全局记忆</div>
-                  <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 1 }}>
-                    关闭后仅使用本项目独立记忆，互不干扰
-                  </div>
-                </div>
-                <button
-                  className={`switch ${props.projectCloudMemoryEnabled ? 'on' : ''}`}
-                  onClick={props.onToggleProjectCloudMemory}
-                  type="button"
-                  aria-label="切换当前项目调用全局记忆"
-                />
-              </div>
-            )}
-
-            {memoryScope !== 'activity' ? (
-              <div className="mem-composer">
-                <input
-                  className="mem-composer-input"
-                  value={newMemoryNote}
-                  onChange={e => setNewMemoryNote(e.target.value)}
-                  onKeyDown={e => {
-                    if (e.key === 'Enter' && newMemoryNote.trim()) {
-                      void props.onAppendLocalMemory(memoryScope, newMemoryNote.trim())
-                      setNewMemoryNote('')
-                    }
-                  }}
-                  placeholder={memoryScope === 'global' ? '写下一条长期记忆，自动同步至云端与多端…' : '写下一条仅当前项目可见的记忆…'}
-                />
-                <button
-                  className="mem-composer-submit"
-                  disabled={!newMemoryNote.trim()}
-                  onClick={() => {
-                    void props.onAppendLocalMemory(memoryScope, newMemoryNote.trim())
-                    setNewMemoryNote('')
-                  }}
-                  type="button"
-                >
-                  记录
-                </button>
-              </div>
-            ) : (
-              <div className="mem-inline-bar">
-                <div>
-                  <div style={{ fontWeight: 500, fontSize: 12.5 }}>自动蒸馏与过期清理</div>
-                  <div style={{ fontSize: 11, color: 'var(--text-tertiary)', marginTop: 1 }}>
-                    项目任务完成后自动提炼进展供云端检索，到期归档
-                  </div>
-                </div>
-                <div className="mem-ttl-seg">
-                  {ACTIVITY_TTL_OPTIONS.map(opt => (
-                    <button
-                      key={opt.hours}
-                      className={`mem-ttl-btn ${props.activityTtlHours === opt.hours ? 'active' : ''}`}
-                      onClick={() => props.onSetActivityTtlHours(opt.hours)}
-                      type="button"
-                    >
-                      {opt.hours === 0 ? '关闭' : opt.hours === 168 ? '7天' : `${opt.hours}h`}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="mem-feed">
-              {memoryScope === 'activity' ? (
-                props.activityCache.length === 0 ? (
-                  <div className="mem-empty">
-                    暂无项目动态。在本地项目工作区完成实质任务后，系统会自动提炼一句进展摘要并同步至云端。
-                  </div>
-                ) : (
-                  <div className="mem-timeline">
-                    {props.activityCache.map(item => (
-                      <div key={item.id} className="mem-timeline-item">
-                        <span
-                          className={`mem-timeline-dot ${
-                            item.pinned ? 'pinned' : item.syncStatus === 'synced' ? 'synced' : ''
-                          }`}
-                        />
-                        <div className="mem-timeline-head">
-                          <div className="mem-timeline-title">
-                            <span className="mem-timeline-time">{formatActivityClock(item.createdAt)}</span>
-                            <span className="skill-cat-pill">{item.projectName}</span>
-                            <span style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {item.title}
-                            </span>
-                          </div>
-                          <div className="mem-entry-actions">
-                            <button
-                              className="mem-subtle-act"
-                              onClick={() => void props.onPinActivityEntry(item.id)}
-                              data-tooltip={item.pinned ? '取消固化，恢复到期自动清理' : '固化为长期记忆，不再自动过期'}
-                              type="button"
-                            >
-                              {item.pinned ? '取消固化' : '固化'}
-                            </button>
-                            <button
-                              className="mem-subtle-act danger"
-                              onClick={() => void props.onRemoveActivityEntry(item.id)}
-                              type="button"
-                            >
-                              清除
-                            </button>
-                          </div>
-                        </div>
-                        <div className="mem-timeline-summary">{item.summary}</div>
-                        <div className="mem-entry-meta">
-                          <span>{item.syncStatus === 'synced' ? '已同步云端' : item.syncStatus === 'pending' ? '待同步' : '仅本地'}</span>
-                          <span>·</span>
-                          <span>{formatRemainingTtl(item.expiresAt, item.pinned)}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )
-              ) : memoryScope === 'global' ? (
-                <>
-                  {props.memories.length === 0 && props.localMemories.filter(m => m.scope === 'global').length === 0 ? (
-                    <div className="mem-empty">
-                      还没有全局记忆。在上方写下偏好或背景，或者在对话中让助手记住你。
-                    </div>
-                  ) : (
-                    <>
-                      {props.memories.length > 0 && (
-                        <div className="mem-section-label">
-                          <span>云端共享</span>
-                          <span style={{ fontWeight: 400 }}>{props.memories.length} 条</span>
-                        </div>
-                      )}
-                      {props.memories.map(m => (
-                        <div key={`cloud-${m.id}`} className="mem-entry">
-                          <div className="mem-entry-body">{m.text}</div>
-                          <div className="mem-entry-foot">
-                            <span className="mem-entry-meta">
-                              <span className="mem-source-dot" />
-                              <span>{m.source}</span>
-                              <span>·</span>
-                              <span>{m.time}</span>
-                            </span>
-                            <div className="mem-entry-actions">
-                              <button className="mem-subtle-act" onClick={() => props.onArchiveMemory(m.id)} type="button">
-                                归档
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      ))}
-                      {props.localMemories.filter(m => m.scope === 'global').length > 0 && (
-                        <div className="mem-section-label" style={{ marginTop: 8 }}>
-                          <span>本机档案 · MEMORY.md</span>
-                        </div>
-                      )}
-                      {props.localMemories
-                        .filter(m => m.scope === 'global')
-                        .map(m => (
-                          <div key={m.id} className="mem-entry">
-                            <pre className="mem-entry-body">{m.content}</pre>
-                            <div className="mem-entry-foot">
-                              <span className="mem-entry-meta">
-                                <span className="mem-source-dot local" />
-                                <span>{m.title}</span>
-                              </span>
-                            </div>
-                          </div>
-                        ))}
-                    </>
-                  )}
-                </>
-              ) : props.localMemories.filter(m => m.scope === 'project').length > 0 ? (
-                props.localMemories
-                  .filter(m => m.scope === 'project')
-                  .map(m => (
-                    <div key={m.id} className="mem-entry">
-                      <pre className="mem-entry-body">{m.content}</pre>
-                      <div className="mem-entry-foot">
-                        <span className="mem-entry-meta">
-                          <span className="mem-source-dot local" />
-                          <span>{m.title}</span>
-                        </span>
-                        <div className="mem-entry-actions">
-                          <button
-                            className="mem-subtle-act"
-                            onClick={() => void props.onAppendLocalMemory('global', `[来自项目 ${props.activeSessionTitle ?? ''}] ${m.content.slice(0, 240)}`)}
-                            type="button"
-                          >
-                            提升到全局
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  ))
-              ) : (
-                <div className="mem-empty">
-                  当前项目还没有独立记忆。在上方记录一条，仅在本项目内生效；日常任务进展会自动沉淀到「项目动态」。
-                </div>
-              )}
-            </div>
-          </>
+          <MemoryPanel context={props.memoryContext} onClose={props.onClose} />
         )}
 
         {props.modal === 'command' && (
@@ -1435,24 +1151,6 @@ export function Modals(props: ModalsProps) {
                       </div>
                       <button className={`switch ${props.localBridgeEnabled ? 'on' : ''}`} onClick={props.onToggleLocalBridge} type="button" />
                     </div>
-                    <div className="perm-row">
-                      <div>
-                        <div style={{ fontWeight: 500, fontSize: 12.5 }}>项目动态临时缓存时效（自动归档）</div>
-                        <div style={{ fontSize: 11, color: 'var(--text-tertiary)' }}>本地项目实质任务完成后自动提炼一句动态上传云端，超期自动清理</div>
-                      </div>
-                      <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-                        {ACTIVITY_TTL_OPTIONS.map(opt => (
-                          <button
-                            key={opt.hours}
-                            className={`provider-tab ${props.activityTtlHours === opt.hours ? 'active' : ''}`}
-                            onClick={() => props.onSetActivityTtlHours(opt.hours)}
-                            type="button"
-                          >
-                            {opt.hours === 0 ? '关闭' : opt.hours === 168 ? '7天' : `${opt.hours}h`}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
 
                     {props.cloudEnvMode !== 'local_only' && (
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6, borderTop: '1px solid var(--border-subtle)' }}>
@@ -1462,6 +1160,7 @@ export function Modals(props: ModalsProps) {
                             <input
                               className="field-input"
                               value={hubUrl}
+                              readOnly={props.cloudEnvMode === 'sandbox'}
                               onChange={e => setHubUrl(e.target.value)}
                               placeholder={props.cloudEnvMode === 'production' ? 'https://hermes.zeroxcore.tech' : 'http://127.0.0.1:8800'}
                             />
@@ -1476,13 +1175,13 @@ export function Modals(props: ModalsProps) {
                           </div>
                         </div>
                         <div className="cap-section">
-                          <div className="cap-label">访问令牌（Token，留空保持不变）</div>
+                          <div className="cap-label">访问令牌（更换地址后需重新填写）</div>
                           <input
                             className="field-input"
                             type="password"
                             value={hubToken}
                             onChange={e => setHubToken(e.target.value)}
-                            placeholder={props.hubConfig.hasToken ? '已配置 Token（留空保持不变）' : '粘贴 Hub Bearer Token'}
+                            placeholder={props.hubConfig.hasToken && props.hubConfig.baseUrl === hubUrl ? '已配置 Token（留空保持不变）' : '粘贴 Hub Bearer Token'}
                           />
                         </div>
                         {hubTestResult && (
@@ -1524,6 +1223,7 @@ export function Modals(props: ModalsProps) {
                                   token: hubToken.trim() || undefined
                                 })
                                 .then(setHubTestResult)
+                                .catch(() => setHubTestResult({ reachable: false, authenticated: false, leaseHeld: false, leaseHeldByMe: false, error: '连接失败，请核对当前环境的 Hub 地址' }))
                                 .finally(() => setHubTesting(false))
                             }}
                             type="button"
@@ -1544,10 +1244,9 @@ export function Modals(props: ModalsProps) {
                                   token: hubToken.trim() || undefined,
                                   deviceName: hubDevice
                                 })
-                                .finally(() => {
-                                  setHubToken('')
-                                  setHubSaving(false)
-                                })
+                                .then(() => setHubToken(''))
+                                .catch(() => setHubTestResult({ reachable: false, authenticated: false, leaseHeld: false, leaseHeldByMe: false, error: '保存失败，请检查地址和环境' }))
+                                .finally(() => setHubSaving(false))
                             }}
                             type="button"
                           >

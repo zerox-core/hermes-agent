@@ -92,6 +92,13 @@ pub fn default_launcher_for(home: &Path) -> PathBuf {
 }
 
 pub fn load_gateway_config(app_data_dir: &Path) -> StoredGatewayConfig {
+    #[cfg(feature = "private-preview")]
+    if cfg!(feature = "private-preview") {
+        return StoredGatewayConfig {
+            hermes_home: env!("HERMES_PREVIEW_HOME").into(),
+            launcher_path: env!("HERMES_PREVIEW_PYTHON").into(),
+        };
+    }
     let file = app_data_dir.join("gateway-config.json");
     if let Ok(raw) = fs::read_to_string(&file) {
         if let Ok(mut parsed) = serde_json::from_str::<StoredGatewayConfig>(&raw) {
@@ -120,6 +127,9 @@ pub fn save_gateway_config(
     hermes_home: String,
     launcher_path: String,
 ) -> Result<StoredGatewayConfig, String> {
+    if cfg!(feature = "private-preview") {
+        return Err("预览版已锁定独立测试档案".into());
+    }
     fs::create_dir_all(app_data_dir).map_err(|e| e.to_string())?;
     let clean_home = if hermes_home.trim().is_empty() {
         default_hermes_home().to_string_lossy().to_string()
@@ -172,6 +182,25 @@ pub fn resolve_repo_root(home: &Path) -> PathBuf {
 
 fn hidden_command(program: &Path) -> Command {
     let cmd = Command::new(program);
+    #[cfg(feature = "private-preview")]
+    let cmd = {
+        let mut cmd = cmd;
+        cmd.env_clear();
+        for key in ["SYSTEMROOT", "SYSTEMDRIVE", "PATH", "WINDIR", "PATHEXT", "COMSPEC",
+            "PROCESSOR_ARCHITECTURE", "LOCALAPPDATA", "APPDATA", "USERPROFILE", "PROGRAMDATA",
+            "PROGRAMFILES", "PROGRAMFILES(X86)", "NUMBER_OF_PROCESSORS"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        cmd.current_dir(env!("HERMES_PREVIEW_REPO"))
+            .env("TEMP", env!("HERMES_PREVIEW_HOME"))
+            .env("TMP", env!("HERMES_PREVIEW_HOME"))
+            .env("HERMES_NO_UPDATE_CHECK", "1")
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        cmd
+    };
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -195,7 +224,7 @@ fn probe_health_sync(api_origin: &str) -> bool {
         return false;
     };
     client
-        .get(format!("{}/health", api_origin))
+        .get(format!("{}/api/health", api_origin.trim_end_matches('/')))
         .send()
         .map(|r| r.status().is_success())
         .unwrap_or(false)
@@ -217,13 +246,13 @@ pub fn ensure_endpoint(
             }
         }
 
-        // Fast path: check disk fingerprint cache + /health before spawning `hermes gateway ensure`
+        // Fast path: check disk fingerprint cache + /api/health before spawning `hermes gateway ensure`
         let cache_file = gateway_cache::cache_path(app_data_dir);
         if let Some(cached) = gateway_cache::load_valid_cache(&cache_file, &launcher) {
             if let (Some(origin), Some(pid), Some(iid)) =
                 (cached.api_origin, cached.profile_id, cached.instance_id)
             {
-                if probe_health_sync(&origin) {
+                if Path::new(&pid) == home && probe_health_sync(&origin) {
                     let ep = HarnessEndpoint {
                         api_origin: origin,
                         profile_id: pid,
@@ -244,7 +273,10 @@ pub fn ensure_endpoint(
         }
     }
 
-    let output = hidden_command(&launcher)
+    let mut command = hidden_command(&launcher);
+    #[cfg(feature = "private-preview")]
+    command.args(["-m", "hermes_cli.main"]);
+    let output = command
         .args(["gateway", "ensure", "--json"])
         .env("HERMES_HOME", &home)
         .env("GATEWAY_ASYNC_PLATFORM_CONNECT", "1")
@@ -290,6 +322,9 @@ pub fn ensure_endpoint(
     };
 
     if let Ok(mut guard) = state.lock() {
+        if Path::new(&ep.profile_id) != home {
+            return Err("Gateway 档案与当前目录不匹配".into());
+        }
         guard.endpoint = Some(ep.clone());
         guard.repo_root = Some(resolve_repo_root(&home).to_string_lossy().to_string());
     }
@@ -332,6 +367,10 @@ fn resolve_python_exe(
         }
     }
 
+    #[cfg(feature = "private-preview")]
+    if launcher == Path::new(env!("HERMES_PREVIEW_PYTHON")) {
+        return Ok((env!("HERMES_PREVIEW_PYTHON").into(), env!("HERMES_PREVIEW_REPO").into()));
+    }
     let output = hidden_command(launcher)
         .arg("--print-runtime-command")
         .env("HERMES_HOME", home)
@@ -466,4 +505,16 @@ pub fn mint_ticket(
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .ok_or_else(|| "Missing ticket in response".to_string())
+}
+
+#[cfg(all(test, feature = "private-preview"))]
+#[test]
+#[ignore = "requires disposable Gateway and installed Hermes Python"]
+fn preview_gateway_ticket() {
+    let dir = Path::new(env!("HERMES_PREVIEW_HOME"));
+    let state = Mutex::new(HarnessState::default());
+    let (ep, _, _) = ensure_endpoint(&state, dir, true).expect("isolated gateway");
+    assert_eq!(Path::new(&ep.profile_id), dir);
+    assert!(probe_health_sync(&ep.api_origin));
+    assert!(mint_ticket(&state, dir, &ep, "interactive").is_ok());
 }

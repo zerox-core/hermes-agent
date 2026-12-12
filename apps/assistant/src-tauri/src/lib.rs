@@ -16,6 +16,15 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{Manager, WindowEvent};
 use ws_bridge::WsBridgeState;
 
+const TEST_HUB: &str = "http://127.0.0.1:18800";
+
+fn validate_hub(url: &str) -> Result<(), String> {
+    if url == TEST_HUB || (!cfg!(any(debug_assertions, feature = "private-preview")) && url.starts_with("https://")) {
+        return Ok(());
+    }
+    Err("测试版仅连接本机隔离 Hub (127.0.0.1:18800)".into())
+}
+
 struct TrayBehaviorState {
     minimize_to_tray: AtomicBool,
 }
@@ -90,7 +99,14 @@ fn save_hub_connection(
     device_name: Option<String>,
 ) -> Result<PublicHubConnection, String> {
     let mut cfg = load_stored_hub(&app);
-    cfg.base_url = base_url.trim().trim_end_matches('/').to_string();
+    let next = base_url.trim().trim_end_matches('/').to_string();
+    if !next.is_empty() {
+        validate_hub(&next)?;
+    }
+    if next != cfg.base_url {
+        cfg.token = None;
+    }
+    cfg.base_url = next;
     if let Some(t) = token {
         if !t.trim().is_empty() {
             cfg.token = Some(t.trim().to_string());
@@ -131,7 +147,8 @@ async fn test_hub_connection(
     let clean_url = base_url
         .map(|s| s.trim().trim_end_matches('/').to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or(stored.base_url);
+        .unwrap_or_else(|| stored.base_url.clone());
+    validate_hub(&clean_url)?;
     if clean_url.is_empty() {
         return Ok(HubTestResult {
             reachable: false,
@@ -149,10 +166,11 @@ async fn test_hub_connection(
     let eff_token = token
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or(stored.token)
+        .or_else(|| if clean_url == stored.base_url { stored.token } else { None })
         .filter(|s| !s.is_empty());
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
@@ -205,7 +223,8 @@ async fn test_hub_connection(
         });
     };
 
-    let lease_url = format!("{}/api/lease/status?thread_id=main", clean_url);
+    let thread = if clean_url == TEST_HUB { "dev" } else { "main" };
+    let lease_url = format!("{}/api/lease/status?thread_id={}", clean_url, thread);
     let lease_resp = client
         .get(&lease_url)
         .bearer_auth(&tok)
@@ -284,8 +303,20 @@ async fn hub_request(
         return Err("Hub base URL is empty".to_string());
     }
 
+    validate_hub(&cfg.base_url)?;
+    let dev = cfg.base_url == TEST_HUB;
+    let path = if dev { path.replace("thread_id=main", "thread_id=dev") } else { path };
+    let mut body = body;
+    if dev {
+        if let Some(Value::Object(ref mut payload)) = body {
+            if payload.contains_key("thread_id") && (path == "/chat" || path == "/api/memory" || path.starts_with("/api/lease/")) {
+                payload.insert("thread_id".into(), Value::String("dev".into()));
+            }
+        }
+    }
     let url = format!("{}{}", cfg.base_url, path);
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(|e| e.to_string())?;
@@ -298,6 +329,7 @@ async fn hub_request(
     }
     .bearer_auth(token);
 
+    let req = if dev { req.header("X-ZeroX-Env", "dev") } else { req };
     let req = if let Some(json_body) = body {
         req.json(&json_body)
     } else {
@@ -611,6 +643,11 @@ pub fn run() {
         .manage(WsBridgeState::default())
         .manage(TrayBehaviorState::default())
         .setup(|app| {
+            #[cfg(feature = "private-preview")]
+            {
+                assert_eq!(app.config().identifier, "core.zerox.hermes.assistant.dev");
+                fs::create_dir_all(env!("HERMES_PREVIEW_HOME"))?;
+            }
             let show_item = MenuItemBuilder::with_id("show", "打开 Hermes 助手").build(app)?;
             let quit_item = MenuItemBuilder::with_id("quit", "完全退出").build(app)?;
             let menu = MenuBuilder::new(app)

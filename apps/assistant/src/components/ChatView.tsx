@@ -861,7 +861,7 @@ export function ChatView(props: ChatViewProps) {
                       props.onSwitchEndpoint('cloud')
                     }}
                     type="button"
-                    data-tooltip="项目工作区已绑定本机磁盘目录，固定本机执行；云端记忆召回可在右侧「记忆」面板单独开关"
+                    data-tooltip="当前项目在本机执行，项目笔记保存在本机"
                   >
                     <IconFolder size={12} />
                     <span className="composer-model-name">本机目录</span>

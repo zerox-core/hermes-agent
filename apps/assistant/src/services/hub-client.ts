@@ -338,7 +338,7 @@ export class HubClient {
         }
       })
       const entryId = res?.entry?.id != null ? String(res.entry.id) : null
-      return { ok: true, entryId }
+      return { ok: !!entryId, entryId }
     } catch {
       return { ok: false, entryId: null }
     }
@@ -347,12 +347,12 @@ export class HubClient {
   async archiveMemory(entryId: string): Promise<boolean> {
     if (!isTauriRuntime()) return false
     try {
-      await invokeNative('hub_request', {
+      const result = await invokeNative<{ archived?: boolean; id?: number }>('hub_request', {
         method: 'POST',
         path: `/api/memory/${encodeURIComponent(entryId)}/archive`,
         body: {}
       })
-      return true
+      return result.archived === true && String(result.id) === entryId
     } catch {
       return false
     }
