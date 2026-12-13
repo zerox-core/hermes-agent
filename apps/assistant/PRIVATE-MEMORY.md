@@ -10,6 +10,10 @@
 - 预览版使用独立应用标识 core.zerox.hermes.assistant.dev 和构建时指定的空目录。仅支持 http://127.0.0.1:18800 的测试 Hub，地址变更不继承旧令牌。Hub 需要独立数据库、测试身份、HUB_ISOLATED_DEV=1。不要使用线上令牌。未启动测试 Hub 时只使用本机页。
 - 本版本只验收单人桌面端。业务 Bot 和群聊需要独立 Hermes 档案、历史、权限及 Hub 身份，不得直接复用私人档案。没有为现有 Bot 自动调整权限或分配档案。
 
+## 项目笔记快捷切换
+
+从「我的记忆 → 项目笔记」直接选择已登记的本机项目。当前对话已匹配项目时默认打开该项目。切换笔记不新建会话，不变更工作目录。只有对话所属项目能摘录这次对话的回复。各项目草稿只在当前标签页暂存，退出或换标签前请先保存。验收时用同名、不同目录的两个项目，交替输入草稿并只保存一项，重新打开核对落盘范围。
+
 ## 构建和验证
 
 在 apps/assistant 使用 pwsh -NoProfile -File ./Build-PrivatePreview.ps1 -PythonExe <已安装的Hermes虚拟环境解释器> -PreviewHome <独立空目录>。产物依赖本机源码和虚拟环境，不能作为便携安装包分发。独立网关连接测试需在相同构建环境运行 cargo test --locked --lib --features private-preview preview_gateway_ticket -- --ignored，该测试会启动对应网关。

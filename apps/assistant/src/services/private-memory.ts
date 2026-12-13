@@ -6,6 +6,16 @@ function folder(path: string) {
   return /^[A-Za-z]:/.test(normalized) ? normalized.toLowerCase() : normalized
 }
 
+export function noteProjects(projects: ProjectItem[]) {
+  const active = projects.filter(p => !p.archived && p.path.trim() && /^[a-zA-Z0-9_-]{1,64}$/.test(p.id))
+  const ids = new Map<string, number>()
+  for (const p of active) {
+    const key = p.id.toLowerCase()
+    ids.set(key, (ids.get(key) ?? 0) + 1)
+  }
+  return active.filter(p => ids.get(p.id.toLowerCase()) === 1)
+}
+
 export function projectForSession(
   session: AssistantSession | null, projects: ProjectItem[], draftId: string | null
 ): ProjectItem | null {

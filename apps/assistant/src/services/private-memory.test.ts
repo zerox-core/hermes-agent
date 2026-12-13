@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AssistantSession, ProjectItem } from '../types/assistant'
-import { canAccessHub, projectExcerpt, projectForSession, TEST_HUB } from './private-memory'
+import { canAccessHub, noteProjects, projectExcerpt, projectForSession, TEST_HUB } from './private-memory'
 
 const project: ProjectItem = {
   id: 'p_1', name: '同名', path: 'F:\\project', archived: false, createdAt: 1, cloudMemoryEnabled: false
@@ -13,6 +13,13 @@ const session: AssistantSession = {
 }
 
 describe('private memory', () => {
+  it('offers registered projects with distinct local note files, regardless of display name', () => {
+    const other = { ...project, id: 'p_2', path: 'F:/other' }
+    expect(noteProjects([project, other, { ...project, id: '../bad' },
+      { ...other, id: 'old', archived: true }, { ...other, id: 'empty', path: '' }])).toEqual([project, other])
+    expect(noteProjects([project, { ...other, id: 'P_1' }])).toEqual([])
+  })
+
   it('selects exactly one local directory, never by project name', () => {
     const other = { ...project, id: 'p_2', path: 'f:/else' }
     expect(projectForSession(session, [other, project], null)).toBe(project)

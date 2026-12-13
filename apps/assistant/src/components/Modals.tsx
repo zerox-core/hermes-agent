@@ -39,6 +39,8 @@ interface ModalsProps {
   persona: PersonaConfig
   soulMd: string
   memoryContext: MemoryContext
+  noteProjects: ProjectItem[]
+  onAddNoteProject: () => void
   gatewayConfig: {
     hermesHome: string
     launcherPath: string
@@ -560,7 +562,8 @@ export function Modals(props: ModalsProps) {
         )}
 
         {props.modal === 'memory' && (
-          <MemoryPanel context={props.memoryContext} onClose={props.onClose} />
+          <MemoryPanel context={props.memoryContext} projects={props.noteProjects}
+            onAddProject={props.onAddNoteProject} onClose={props.onClose} />
         )}
 
         {props.modal === 'command' && (

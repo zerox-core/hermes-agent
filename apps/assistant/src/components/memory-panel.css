@@ -59,6 +59,39 @@
 }
 .private-compose p { max-height: 90px; overflow: auto; }
 .private-memory .mem-composer-submit { margin-left: auto; }
+.private-memory .note-choice {
+  display: flex;
+  width: 100%;
+  padding: 11px 8px;
+  gap: 12px;
+  border-top: 1px solid var(--border-subtle);
+  text-align: left;
+  color: var(--text-primary);
+}
+.note-choice:hover { background: var(--bg-card-hover); }
+.note-choice span, .note-target { min-width: 0; flex: 1; }
+.private-memory .note-target p { display: flex; gap: 4px; margin-top: 3px; white-space: nowrap; }
+.note-choice small, .note-target p span {
+  display: block;
+  direction: rtl;
+  text-align: left;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.note-target select {
+  width: 100%;
+  background: var(--bg-chat);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  font: inherit;
+  font-weight: 600;
+  padding: 7px 10px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+}
 .memory-modal :focus-visible { outline: 2px solid var(--accent-blue-ring); outline-offset: -2px; }
 @media (max-width: 480px) {
   .memory-modal { padding: 16px; }

@@ -1,13 +1,13 @@
 import { useEffect, useState } from 'react'
 import type { HermesHarnessClient, LocalMemoryEntry } from '../services/hermes-harness'
 import type { HubClient } from '../services/hub-client'
-import { canAccessHub, projectExcerpt } from '../services/private-memory'
+import { canAccessHub, noteProjects, projectExcerpt } from '../services/private-memory'
 import { sanitizeForCloudMemory } from '../services/memory-sync'
 import type { AssistantSession, CloudEnvMode, HubConnectionConfig, MemoryItem, ProjectItem } from '../types/assistant'
 import iconMemory from '../assets/icons/icon-memory.webp'
 import { IconClose, IconCloud, IconFolder, IconMonitor, IconRefresh, IconSparkle } from './Icons'
 import { BotHomes } from './BotHomes'
-import { IconLayers } from './Icons'
+import { IconLayers, IconPlus, IconChevronRight } from './Icons'
 import './memory-panel.css'
 
 export interface MemoryContext {
@@ -30,7 +30,14 @@ const sections = [
 type Section = typeof sections[number][0]
 type Listing = { local: LocalMemoryEntry[]; cloud: MemoryItem[] }
 
-export function MemoryPanel({ context, onClose }: { context: MemoryContext; onClose: () => void }) {
+type PanelProps = {
+  context: MemoryContext
+  projects: ProjectItem[]
+  onAddProject: () => void
+  onClose: () => void
+}
+
+export function MemoryPanel({ context, projects, onAddProject, onClose }: PanelProps) {
   const [tab, select] = useState<Section>('native')
   const { project, session, home, connection, mode, revision } = context
   const scope = JSON.stringify([tab, project?.id, session?.id, home, connection.baseUrl, mode, revision])
@@ -47,24 +54,65 @@ export function MemoryPanel({ context, onClose }: { context: MemoryContext; onCl
         <button className={tab === id ? 'mem-tab active' : 'mem-tab'} type="button" key={id}
           aria-pressed={tab === id} onClick={() => select(id)}><Icon size={14} />{label}</button>)}
     </div>
-    {tab === 'bots' ? <BotHomes key={scope} /> : <MemorySection key={scope} context={context} tab={tab} />}
+    {tab === 'bots' ? <BotHomes key={scope} />
+      : tab === 'project' ? <ProjectNotes key={scope} context={context}
+        projects={noteProjects(projects)} onAddProject={onAddProject} />
+      : <MemorySection key={scope} context={context} tab={tab} />}
   </>
 }
 
-function MemorySection({ context, tab }: { context: MemoryContext; tab: Section }) {
+function ProjectNotes({ context, projects, onAddProject }: Omit<PanelProps, 'onClose'>) {
+  const [selected, choose] = useState(context.project?.id)
+  const [drafts, setDrafts] = useState(() => new Map<string, string>())
+  const target = projects.find(p => p.id === selected)
+  if (!target) return <div className="private-memory">
+    <header>
+      <strong>{projects.length ? '选择笔记所属项目' : '暂无本机项目'}</strong>
+      <button type="button" className="mem-ghost-btn" onClick={onAddProject}><IconPlus />添加项目</button>
+    </header>
+    <div className="mem-feed">
+      {projects.map(p => <button type="button" key={p.id} className="note-choice" onClick={() => choose(p.id)}>
+        <IconFolder /><span>{p.name}<small title={p.path}><bdi>{p.path}</bdi></small></span><IconChevronRight />
+      </button>)}
+    </div>
+  </div>
+
+  const bound = context.project?.id === target.id
+  const key = JSON.stringify([target.id, target.path])
+  return <MemorySection key={key} tab="project"
+    context={{ ...context, project: target, session: bound ? context.session : null }}
+    picker={{ projects, choose, bound, draft: drafts.get(key) ?? '', edit: text => setDrafts(prev => {
+      const next = new Map(prev)
+      if (text) next.set(key, text)
+      else next.delete(key)
+      return next
+    }) }} />
+}
+
+type NotePicker = {
+  projects: ProjectItem[]
+  choose: (id: string) => void
+  bound: boolean
+  draft: string
+  edit: (text: string) => void
+}
+
+function MemorySection({ context, tab, picker }: { context: MemoryContext; tab: Section; picker?: NotePicker }) {
   const { harness, hub, project, session, connection, mode } = context
   const cloud = tab === 'hub'
   const notes = tab === 'project'
   const [data, setData] = useState<Listing | null>(null)
   const [failed, setFailed] = useState(false)
   const [refresh, reload] = useState(0)
-  const [draft, edit] = useState('')
+  const [cloudDraft, editCloud] = useState('')
+  const draft = picker?.draft ?? cloudDraft
+  const edit = picker?.edit ?? editCloud
   const [clientId, setClientId] = useState(() => crypto.randomUUID())
   const [feedback, report] = useState('')
   const [busy, setBusy] = useState(false)
   const [confirm, setConfirm] = useState<string | null>(null)
   const unavailable = !harness.isAvailable() ? '浏览器预览未连接桌面服务'
-    : notes && !project ? '当前对话未绑定本机项目'
+    : notes && !project ? '未选择项目'
     : cloud && mode === 'local_only' ? '仅本机模式，未连接 Hub'
     : cloud && !canAccessHub(mode, connection) ? '当前环境未配置匹配的 Hub 连接' : ''
   const slug = notes ? project?.id : undefined
@@ -126,10 +174,19 @@ function MemorySection({ context, tab }: { context: MemoryContext; tab: Section 
 
   return <div className="private-memory">
     <header>
-      <div>
-        <strong>{cloud ? (mode === 'sandbox' ? '测试 Hub' : '私人 Hub') : notes ? project?.name ?? '未选择项目' : 'Hermes 原生档案'}</strong>
-        <p>{cloud ? '手动收藏 · 最近 50 条' : notes ? '仅本机 · 按项目保存' : '当前档案 · 只读 · 不自动上传'}</p>
-      </div>
+      {picker && project ? <div className="note-target">
+        <select aria-label="笔记所属项目" value={project.id} disabled={busy}
+          onChange={e => picker.choose(e.target.value)}>
+          {picker.projects.map(p => <option key={p.id} value={p.id}>
+            {p.name}{picker.projects.some(other => other.id !== p.id && other.name === p.name)
+              ? ' · ' + p.path.split(/[\\/]/).filter(Boolean).pop() : ''}
+          </option>)}
+        </select>
+        <p>{picker.bound ? '当前对话项目' : '仅本机'} · <span title={project.path}><bdi>{project.path}</bdi></span></p>
+      </div> : <div>
+        <strong>{cloud ? (mode === 'sandbox' ? '测试 Hub' : '私人 Hub') : 'Hermes 原生档案'}</strong>
+        <p>{cloud ? '手动收藏 · 最近 50 条' : '当前档案 · 只读 · 不自动上传'}</p>
+      </div>}
       {!unavailable && <button className="mem-ghost-btn" type="button" disabled={busy || (!failed && !data)}
         onClick={() => { report(''); setConfirm(null); reload(v => v + 1) }}>
         <IconRefresh />{failed ? '重试' : '刷新'}
@@ -164,7 +221,7 @@ function MemorySection({ context, tab }: { context: MemoryContext; tab: Section 
         value={draft} onChange={e => change(e.target.value)} rows={3} maxLength={2000} />
       {cloud && content !== draft.trim() && <p>脱敏后将保存「{content}」</p>}
       <footer>
-        {notes && project && <button type="button" disabled={busy || !!draft.trim()} onClick={() => {
+        {notes && project && session && <button type="button" disabled={busy || !!draft.trim()} onClick={() => {
           const text = projectExcerpt(session, project)
           if (text) change(text)
           else report('当前没有可摘录的完整回复')

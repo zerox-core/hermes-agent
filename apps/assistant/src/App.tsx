@@ -338,6 +338,8 @@ export function App() {
         persona={store.persona}
         soulMd={store.soulMd}
         memoryContext={store.memoryContext}
+        noteProjects={store.projects}
+        onAddNoteProject={() => { setEditingProject(null); setModal('project') }}
         gatewayConfig={store.gatewayConfig}
         cloudEnvMode={store.cloudEnvMode}
         sandboxHub={store.sandboxHub}
