@@ -1,4 +1,5 @@
 mod bot_homes;
+mod daybook;
 mod gateway_cache;
 mod hermes_harness;
 mod local_workspace;
@@ -545,6 +546,16 @@ fn write_soul_md(app: tauri::AppHandle, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn load_daybook(app: tauri::AppHandle) -> Result<daybook::Daybook, String> {
+    daybook::read(std::path::Path::new(&resolve_configured_hermes_home(&app)?))
+}
+
+#[tauri::command]
+fn save_daybook(app: tauri::AppHandle, book: daybook::Daybook) -> Result<daybook::Daybook, String> {
+    daybook::save(std::path::Path::new(&resolve_configured_hermes_home(&app)?), book)
+}
+
+#[tauri::command]
 fn list_bot_homes(app: tauri::AppHandle) -> Result<Vec<bot_homes::BotHome>, String> {
     let home = resolve_configured_hermes_home(&app)?;
     bot_homes::list(std::path::Path::new(&home))
@@ -762,6 +773,8 @@ pub fn run() {
             read_soul_md,
             write_soul_md,
             list_bot_homes,
+            load_daybook,
+            save_daybook,
             create_bot_home,
             check_bot_home,
             list_local_memories,

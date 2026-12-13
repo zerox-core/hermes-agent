@@ -4,6 +4,7 @@ import type { ReasoningEffort } from '../services/hermes-harness'
 import type { AssistantSession, CloudEnvMode, EndpointKind, LeaseSnapshot, MessageStatusBubble, ModelOption, ProjectItem, QueuedMessageItem, ThemeMode, ToolTraceItem } from '../types/assistant'
 import { IconBranch, IconCheck, IconCloud, IconCopy, IconEdit, IconFile, IconFolder, IconImage, IconMonitor, IconPaperclip, IconQueue, IconRefresh, IconSliders, IconSparkle, IconZap } from './Icons'
 import { MarkdownBody } from './MarkdownBody'
+import { Daybook } from './Daybook'
 
 export interface PendingAttachment {
   id: string
@@ -64,6 +65,8 @@ interface ChatViewProps {
   onSavePastedAttachment: (filename: string, base64Data: string) => Promise<string>
   onSaveArchiveDoc: (name: string, content: string) => Promise<void>
   onSendMessage: (text: string, mode?: 'queue' | 'steer') => Promise<void>
+  onOpenDigest: () => void
+  onOpenMemory: () => void
   onInterrupt: () => Promise<void>
   onRetryMessage: (messageId: string) => Promise<void>
   onEditAndResend: (messageId: string, newText: string) => Promise<void>
@@ -362,19 +365,11 @@ export function ChatView(props: ChatViewProps) {
         <div className="chat-inner">
           {!props.session ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 20, paddingTop: 20 }}>
-              <div className="horizons-hero">
-                <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--accent-clay)', marginBottom: 8 }}>HORIZONS · {props.theme === 'dark' ? '深空' : '林居'}</div>
-                <h1 style={{ fontSize: 22, fontWeight: 700, marginBottom: 8 }}>你好，今天想让 Hermes 帮你处理什么？</h1>
-                <p style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>日常沟通与长期陪伴推荐进左栏置顶的「主助手」，专题任务、资料整理或本机项目工作可在这里新开窗口。</p>
-                <div className="quick-prompts">
-                  {['帮我汇总今天飞书和手机端的重点事项', '按昨晚的想法起草一份精简版方案大纲', '提醒我今晚 18:00 备份重要文件'].map(prompt => (
-                    <button key={prompt} className="quick-chip" onClick={() => void handleSend(prompt)} type="button">{prompt}</button>
-                  ))}
-                </div>
-              </div>
-              <div className="heatmap-card" style={{ padding: '15px 17px' }}>
+              <Daybook onDigest={props.onOpenDigest} onMemory={props.onOpenMemory} />
+              <details className="heatmap-card" style={{ padding: '10px 0', background: 'transparent', border: 0 }}>
+                <summary style={{ fontSize: 12, color: 'var(--text-secondary)', cursor: 'pointer' }}>近期用量</summary>
                 <TokenHeatmap theme={props.theme} sessions={props.sessions} />
-              </div>
+              </details>
             </div>
           ) : (
             props.session.messages.map(m =>

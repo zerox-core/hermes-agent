@@ -1,0 +1,35 @@
+.daybook { container-type:inline-size; width:100%; color:var(--text-primary); padding:8px 0 10px; }
+.daybook header, .daybook nav, .day-tabs, .daybook form, .day-entry, .daybook button { display:flex; align-items:center; }
+.daybook header { justify-content:space-between; gap:18px; flex-wrap:wrap; margin-bottom:22px; }
+.daybook h1 { font:600 30px/1.4 "Source Han Serif SC","Songti SC",SimSun,serif; margin:4px 0 0; }
+.daybook h1 span { color:var(--accent-clay); }
+.day-date, .daybook p, .daybook [role=status] { color:var(--text-secondary); font-size:12px; }
+.daybook nav { flex-wrap:wrap; gap:6px; }
+.daybook button { border:0; background:transparent; font:inherit; font-size:12px; color:var(--text-secondary);
+  padding:7px 9px; gap:6px; cursor:pointer; border-radius:6px; justify-content:center; white-space:nowrap; }
+.daybook button:hover:not(:disabled), .daybook nav button { background:var(--bg-pill); color:var(--text-primary); }
+.daybook nav button:hover { background:var(--bg-card-hover); }
+.daybook button:disabled { opacity:.55; cursor:default; }
+.day-tabs { gap:2px; flex-wrap:wrap; font-size:14px; padding-bottom:10px; border-bottom:1px solid var(--border-strong); }
+.day-tabs strong { margin-right:auto; }
+.day-tabs button[aria-pressed=true] { color:var(--accent-clay); background:var(--accent-clay-soft); }
+.daybook form { gap:5px; padding:8px 0; }
+.daybook input { background:transparent; border:0; outline:none; min-width:0; flex:1; padding:9px 0; color:var(--text-primary); font:inherit; font-size:14px; }
+.daybook form:focus-within { box-shadow:inset 0 -1px var(--accent-clay); }
+.daybook button.day-add { background:var(--accent-clay-soft); color:var(--accent-clay); }
+.daybook p, .daybook [role=status] { padding:7px 0; margin:0; }
+.daybook [role=alert] { color:var(--accent-clay); }
+.daybook [role=status] button { display:inline-flex; color:var(--accent-clay); }
+.day-entry { border-top:1px solid var(--border-subtle); gap:3px; padding:7px 0; font-size:14px; line-height:1.6; }
+.day-entry span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.day-entry small { color:var(--text-secondary); font-size:11px; white-space:nowrap; margin-left:8px; }
+.day-entry button:first-child { padding:0; width:18px; height:18px; border-radius:50%; border:1px solid var(--border-strong); margin-right:7px; }
+.day-entry button[aria-pressed=true] { color:var(--accent-clay); border-color:currentColor; }
+.day-entry button[aria-pressed=true] + span { color:var(--text-secondary); }
+@container (max-width:430px) {
+  .daybook header { margin-bottom:14px; gap:10px; }
+  .daybook h1 { font-size:24px; }
+  .daybook button { padding:7px; }
+  .day-tabs strong { width:100%; padding-bottom:4px; }
+  .day-tabs button:last-child { margin-left:auto; }
+}

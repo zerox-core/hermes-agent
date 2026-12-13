@@ -20,6 +20,21 @@ export function App() {
   const [editingSkillName, setEditingSkillName] = useState<string | null>(null)
   const [editingProject, setEditingProject] = useState<ProjectItem | null>(null)
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false)
+  useEffect(() => {
+    const compact = window.matchMedia('(max-width: 1040px)')
+    const narrow = window.matchMedia('(max-width: 760px)')
+    const collapse = () => {
+      if (compact.matches) store.setInspectorOpen(false)
+      setMobileSidebarOpen(false)
+    }
+    collapse()
+    compact.addEventListener('change', collapse)
+    narrow.addEventListener('change', collapse)
+    return () => {
+      compact.removeEventListener('change', collapse)
+      narrow.removeEventListener('change', collapse)
+    }
+  }, [store.setInspectorOpen])
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     const saved = Number(window.localStorage.getItem('hermes_sidebar_w'))
     return Number.isFinite(saved) && saved >= 210 && saved <= 420 ? saved : 268
@@ -101,6 +116,8 @@ export function App() {
         store.setInspectorOpen(v => !v)
       } else if (e.key === 'Escape') {
         setModal(null)
+        setMobileSidebarOpen(false)
+        if (window.matchMedia('(max-width: 1040px)').matches) store.setInspectorOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -127,7 +144,7 @@ export function App() {
           activeTasks={activeTasks}
           onSelectTheme={store.setTheme}
           onToggleSidebar={() => store.setSidebarOpen(v => !v)}
-          onToggleMobileSidebar={() => setMobileSidebarOpen(v => !v)}
+          onToggleMobileSidebar={() => { store.setInspectorOpen(false); setMobileSidebarOpen(v => !v) }}
           onOpenCommand={() => setModal('command')}
           onOpenSettings={() => openControlCenter('providers')}
           onOpenConnectionSettings={() => openControlCenter('advanced')}
@@ -186,6 +203,8 @@ export function App() {
 
           <ChatView
             session={store.activeSession}
+            onOpenDigest={() => { setRequestedPeriod(null); setModal('digest') }}
+            onOpenMemory={() => setModal('memory')}
             sessions={store.sessions}
             theme={store.theme}
             draftProject={draftProject}

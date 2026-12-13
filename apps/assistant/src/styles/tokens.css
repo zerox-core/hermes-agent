@@ -1497,4 +1497,21 @@ html[data-theme='light'] .mem-composer:focus-within {
   .split-resizer-left { display: none; }
   .workbench { grid-template-columns: minmax(0, 1fr); }
   .sidebar { position: fixed; top: var(--topbar-h); left: 0; bottom: 0; width: min(278px, 86vw); z-index: 45; }
+  .workbench .sidebar:not(.mobile-open) { display: none; }
+  .workbench.sidebar-closed .sidebar.mobile-open { display: flex; }
+  .topbar .mobile-menu-btn { flex-shrink: 0; }
+  .topbar .desktop-sidebar-btn { display: none; }
+  .topbar { padding: 0 52px 0 9px; gap: 6px; }
+  .topbar-left, .topbar-right { gap: 5px; }
+  .topbar-left .pill-btn { max-width: 120px; overflow: hidden; }
+  .topbar-left .pill-btn span:last-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .topbar-right { flex-shrink: 0; }
+  .topbar-right .theme-switch-pill { display: none; }
+  .inspector-edge-dock { top: 10px; right: 6px; transform: none; padding: 0; }
+  .inspector-edge-dock .inspector-edge-tab,
+  .inspector-edge-dock:hover .inspector-edge-tab,
+  .inspector-edge-tab:focus-visible { transform: none; position: static; width: 40px; min-width: 0; height: 32px; padding: 0; justify-content: center; border-radius: 7px; }
+  .inspector-edge-grip { display: none; }
+  .inspector-edge-label { padding: 0; }
+  .chat-inner { min-width: 0; }
 }
