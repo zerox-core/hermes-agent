@@ -40,7 +40,21 @@ export function projectExcerpt(session: AssistantSession | null, project: Projec
 
 export const TEST_HUB = 'http://127.0.0.1:18800'
 
+export function isIsolatedTestHubUrl(url: string): boolean {
+  if (url === TEST_HUB || url === 'http://localhost:18800') return true
+  if (!url.startsWith('http://')) return false
+  const rest = url.slice('http://'.length)
+  if (/[/?#@]/.test(rest)) return false
+  const host = rest.split(':')[0] ?? ''
+  const parts = host.split('.')
+  if (parts.length !== 4) return false
+  const nums = parts.map(p => (/^\d+$/.test(p) ? Number(p) : -1))
+  if (nums.some(n => n < 0 || n > 255)) return false
+  const [a, b] = nums
+  return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
+}
+
 export function canAccessHub(mode: CloudEnvMode, connection: HubConnectionConfig) {
   if (!connection.configured || !connection.hasToken || mode === 'local_only') return false
-  return mode === 'sandbox' ? connection.baseUrl === TEST_HUB : connection.baseUrl.startsWith('https://')
+  return mode === 'sandbox' ? isIsolatedTestHubUrl(connection.baseUrl) : connection.baseUrl.startsWith('https://')
 }

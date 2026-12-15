@@ -21,11 +21,87 @@ use ws_bridge::WsBridgeState;
 
 const TEST_HUB: &str = "http://127.0.0.1:18800";
 
-fn validate_hub(url: &str) -> Result<(), String> {
-    if url == TEST_HUB || (!cfg!(any(debug_assertions, feature = "private-preview")) && url.starts_with("https://")) {
+fn is_private_lan_ipv4(host: &str) -> bool {
+    let parts: Vec<&str> = host.split('.').collect();
+    if parts.len() != 4 {
+        return false;
+    }
+    let mut nums = [0u8; 4];
+    for (i, part) in parts.iter().enumerate() {
+        let Ok(v) = part.parse::<u8>() else {
+            return false;
+        };
+        nums[i] = v;
+    }
+    matches!(
+        (nums[0], nums[1]),
+        (10, _) | (172, 16..=31) | (192, 168) | (100, 64..=127)
+    )
+}
+
+fn is_isolated_test_hub(url: &str) -> bool {
+    if url == TEST_HUB || url == "http://localhost:18800" {
+        return true;
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    if rest.contains('/') || rest.contains('?') || rest.contains('#') || rest.contains('@') {
+        return false;
+    }
+    let host = rest.split(':').next().unwrap_or("");
+    is_private_lan_ipv4(host)
+}
+
+fn validate_hub_for_mode(url: &str, test_mode: bool) -> Result<(), String> {
+    if test_mode {
+        if is_isolated_test_hub(url) {
+            return Ok(());
+        }
+        return Err("测试版仅允许连接本机 (127.0.0.1:18800) 或局域网隔离测试 Hub，禁止连接生产地址".into());
+    }
+    if url.starts_with("https://") && !url.contains('@') {
         return Ok(());
     }
-    Err("测试版仅连接本机隔离 Hub (127.0.0.1:18800)".into())
+    Err("正式版仅允许使用 HTTPS Hub 地址".into())
+}
+
+fn validate_hub(url: &str) -> Result<(), String> {
+    validate_hub_for_mode(url, cfg!(any(debug_assertions, feature = "private-preview")))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StandaloneReadiness {
+    app_version: String,
+    mode: String,
+    hub_configured: bool,
+    hub_base_url: String,
+    local_hermes_found: bool,
+    hermes_home: String,
+    launcher_path: String,
+}
+
+#[tauri::command]
+fn get_standalone_readiness(app: tauri::AppHandle) -> StandaloneReadiness {
+    let hub = load_stored_hub(&app);
+    let hub_configured = !hub.base_url.is_empty() && hub.token.as_deref().is_some_and(|t| !t.is_empty());
+    let dir = app.path().app_data_dir().ok();
+    let gw = dir.as_deref().map(hermes_harness::load_gateway_config).unwrap_or_default();
+    let launcher_exists = !gw.launcher_path.is_empty() && std::path::Path::new(&gw.launcher_path).is_file();
+    StandaloneReadiness {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        mode: if cfg!(feature = "private-preview") {
+            "private_preview".to_string()
+        } else {
+            "standalone".to_string()
+        },
+        hub_configured,
+        hub_base_url: hub.base_url,
+        local_hermes_found: launcher_exists,
+        hermes_home: gw.hermes_home,
+        launcher_path: gw.launcher_path,
+    }
 }
 
 struct TrayBehaviorState {
@@ -226,7 +302,7 @@ async fn test_hub_connection(
         });
     };
 
-    let thread = if clean_url == TEST_HUB { "dev" } else { "main" };
+    let thread = if is_isolated_test_hub(&clean_url) { "dev" } else { "main" };
     let lease_url = format!("{}/api/lease/status?thread_id={}", clean_url, thread);
     let lease_resp = client
         .get(&lease_url)
@@ -263,15 +339,15 @@ async fn test_hub_connection(
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
-    let msg_url = format!("{}/messages?thread_id=main&limit=1", clean_url);
+    let me_url = format!("{}/identity/me", clean_url);
     let (mut channel, mut channel_user, mut role) = (None, None, None);
-    if let Ok(mr) = client.get(&msg_url).bearer_auth(&tok).send().await {
+    if let Ok(mr) = client.get(&me_url).bearer_auth(&tok).send().await {
         if mr.status().is_success() {
             if let Ok(mj) = mr.json::<Value>().await {
-                if let Some(caller) = mj.get("caller") {
-                    channel = caller.get("channel").and_then(|v| v.as_str()).map(|s| s.to_string());
-                    channel_user = caller.get("channel_user").and_then(|v| v.as_str()).map(|s| s.to_string());
-                    role = caller.get("role").and_then(|v| v.as_str()).map(|s| s.to_string());
+                if let Some(ident) = mj.get("identity") {
+                    channel = ident.get("channel").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    channel_user = ident.get("platform_user_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    role = ident.get("role").and_then(|v| v.as_str()).map(|s| s.to_string());
                 }
             }
         }
@@ -307,7 +383,7 @@ async fn hub_request(
     }
 
     validate_hub(&cfg.base_url)?;
-    let dev = cfg.base_url == TEST_HUB;
+    let dev = is_isolated_test_hub(&cfg.base_url);
     let path = if dev { path.replace("thread_id=main", "thread_id=dev") } else { path };
     let mut body = body;
     if dev {
@@ -757,6 +833,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            get_standalone_readiness,
             get_hub_connection,
             save_hub_connection,
             test_hub_connection,
@@ -791,4 +868,29 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running hermes assistant");
+}
+
+#[cfg(test)]
+mod hub_policy_tests {
+    use super::{is_isolated_test_hub, validate_hub_for_mode, TEST_HUB};
+
+    #[test]
+    fn test_mode_allows_local_and_lan_and_blocks_prod() {
+        assert!(validate_hub_for_mode(TEST_HUB, true).is_ok());
+        assert!(validate_hub_for_mode("http://localhost:18800", true).is_ok());
+        assert!(validate_hub_for_mode("http://192.168.1.25:18800", true).is_ok());
+        assert!(validate_hub_for_mode("http://100.88.1.2:18800", true).is_ok());
+        assert!(validate_hub_for_mode("https://hermes.zeroxcore.tech", true).is_err());
+        assert!(validate_hub_for_mode("http://152.136.204.41:8800", true).is_err());
+        assert!(validate_hub_for_mode("http://127.0.0.1:18800/other", true).is_err());
+        assert!(is_isolated_test_hub("http://192.168.1.25:18800"));
+        assert!(!is_isolated_test_hub("https://hermes.zeroxcore.tech"));
+    }
+
+    #[test]
+    fn release_mode_requires_https() {
+        assert!(validate_hub_for_mode("https://hermes.zeroxcore.tech", false).is_ok());
+        assert!(validate_hub_for_mode("http://127.0.0.1:18800", false).is_err());
+        assert!(validate_hub_for_mode("http://192.168.1.25:18800", false).is_err());
+    }
 }

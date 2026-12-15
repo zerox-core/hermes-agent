@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AssistantSession, ProjectItem } from '../types/assistant'
-import { canAccessHub, noteProjects, projectExcerpt, projectForSession, TEST_HUB } from './private-memory'
+import { canAccessHub, isIsolatedTestHubUrl, noteProjects, projectExcerpt, projectForSession, TEST_HUB } from './private-memory'
 
 const project: ProjectItem = {
   id: 'p_1', name: '同名', path: 'F:\\project', archived: false, createdAt: 1, cloudMemoryEnabled: false
@@ -41,11 +41,16 @@ describe('private memory', () => {
 
   it('fails closed on crossed environments and disconnected accounts', () => {
     const dev = { configured: true, hasToken: true, deviceName: 'test', baseUrl: TEST_HUB }
+    const lan = { ...dev, baseUrl: 'http://192.168.1.20:18800' }
     const prod = { ...dev, baseUrl: 'https://hub.invalid' }
     expect(canAccessHub('local_only', prod)).toBe(false)
     expect(canAccessHub('sandbox', prod)).toBe(false)
     expect(canAccessHub('sandbox', dev)).toBe(true)
+    expect(canAccessHub('sandbox', lan)).toBe(true)
+    expect(isIsolatedTestHubUrl('http://100.88.1.2:18800')).toBe(true)
+    expect(isIsolatedTestHubUrl('http://152.136.204.41:8800')).toBe(false)
     expect(canAccessHub('production', dev)).toBe(false)
+    expect(canAccessHub('production', lan)).toBe(false)
     expect(canAccessHub('sandbox', { ...dev, hasToken: false })).toBe(false)
     expect(canAccessHub('sandbox', { ...dev, baseUrl: TEST_HUB + '/other' })).toBe(false)
   })
