@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Hermes Assistant",
+  "productName": "ZeroXCore",
   "version": "0.1.0",
   "identifier": "core.zerox.hermes.assistant",
   "build": {
@@ -13,7 +13,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "Hermes",
+        "title": "零核 ZeroXCore",
         "width": 1220,
         "height": 780,
         "minWidth": 380,
@@ -28,6 +28,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all"
+    "targets": "all",
+    "icon": [
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
   }
 }
